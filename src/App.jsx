@@ -6006,8 +6006,10 @@ export default function App() {
                     {/* Mejor mes como meta (idéntico al panel gerencial) */}
                     {(() => {
                       const todosM = evolucion.meses;
-                      const mejor = todosM.reduce((mx, m) => m.monto > mx.monto ? m : mx, { monto: 0, label: "—" });
                       const actual = evolucion.mesActual;
+                      // La meta es el mejor mes ANTERIOR al actual: si este mes lo supera, queda como referencia del récord previo.
+                      const previos = todosM.filter((m) => m !== actual && m.key !== actual.key);
+                      const mejor = previos.reduce((mx, m) => m.monto > mx.monto ? m : mx, { monto: 0, label: "—" });
                       const meta = mejor.monto;
                       const pct = meta > 0 ? Math.min(100, Math.round((actual.monto / meta) * 100)) : 0;
                       const superada = actual.monto >= meta && meta > 0;
@@ -6016,7 +6018,7 @@ export default function App() {
                           <div className="aq-meta-head">
                             <div>
                               <h2>Meta del año</h2>
-                              <p className="aq-muted" style={{ margin: "2px 0 0" }}>Mejor mes histórico como referencia: <strong>{mejor.label}</strong> · {CLP(meta)}</p>
+                              <p className="aq-muted" style={{ margin: "2px 0 0" }}>{superada ? "Meta anterior (récord previo)" : "Mejor mes histórico como referencia"}: <strong>{mejor.label}</strong> · {CLP(meta)}</p>
                             </div>
                             <div className="aq-meta-badge" style={{ background: superada ? "#e7f6ee" : "#fff7e6", color: superada ? "#1a7a45" : "#8a6400", border: "1px solid " + (superada ? "#9bd5b4" : "#f0d8a0") }}>
                               {superada ? "🏆 Meta superada" : pct + "% de la meta"}
@@ -6025,7 +6027,7 @@ export default function App() {
                           <div className="aq-meta-row">
                             <span className="aq-meta-label">Este mes</span>
                             <span className="aq-meta-val">{CLP(actual.monto)}</span>
-                            <span className="aq-meta-label">Meta</span>
+                            <span className="aq-meta-label">{superada ? "Meta anterior" : "Meta"}</span>
                             <span className="aq-meta-val">{CLP(meta)}</span>
                             <span className="aq-meta-label">Diferencia</span>
                             <span className="aq-meta-val" style={{ color: superada ? "#1a7a45" : "#b42318" }}>
@@ -6044,7 +6046,7 @@ export default function App() {
                             </div>
                           </div>
                           <p className="aq-mini" style={{ marginTop: 6, color: "var(--muted)" }}>
-                            La meta se actualiza automáticamente con el mes de mayor ingreso registrado. {superada ? "¡Nuevo récord este mes!" : `Faltan ${CLP(meta - actual.monto)} para superarla.`}
+                            La meta se actualiza automáticamente con el mes de mayor ingreso registrado. {superada ? `¡Nuevo récord este mes! Supera en ${CLP(actual.monto - meta)} al récord anterior (${mejor.label}); al cerrar el mes pasa a ser la nueva meta.` : `Faltan ${CLP(meta - actual.monto)} para superarla.`}
                           </p>
                         </section>
                       );
@@ -6205,8 +6207,10 @@ export default function App() {
                 {/* Mejor mes como meta */}
                 {(() => {
                   const todosM = ger.meses;
-                  const mejor = todosM.reduce((mx, m) => m.monto > mx.monto ? m : mx, { monto: 0, label: "—" });
                   const actual = ger.mesActual;
+                  // La meta es el mejor mes ANTERIOR al actual: si este mes lo supera, queda como referencia del récord previo.
+                  const previos = todosM.filter((m) => m !== actual && m.key !== actual.key);
+                  const mejor = previos.reduce((mx, m) => m.monto > mx.monto ? m : mx, { monto: 0, label: "—" });
                   const meta = mejor.monto;
                   const pct = meta > 0 ? Math.min(100, Math.round((actual.monto / meta) * 100)) : 0;
                   const superada = actual.monto >= meta && meta > 0;
@@ -6215,7 +6219,7 @@ export default function App() {
                       <div className="aq-meta-head">
                         <div>
                           <h2>Meta del año</h2>
-                          <p className="aq-muted" style={{ margin: "2px 0 0" }}>Mejor mes histórico como referencia: <strong>{mejor.label}</strong> · {CLP(meta)}</p>
+                          <p className="aq-muted" style={{ margin: "2px 0 0" }}>{superada ? "Meta anterior (récord previo)" : "Mejor mes histórico como referencia"}: <strong>{mejor.label}</strong> · {CLP(meta)}</p>
                         </div>
                         <div className="aq-meta-badge" style={{ background: superada ? "#e7f6ee" : "#fff7e6", color: superada ? "#1a7a45" : "#8a6400", border: "1px solid " + (superada ? "#9bd5b4" : "#f0d8a0") }}>
                           {superada ? "🏆 Meta superada" : pct + "% de la meta"}
@@ -6224,7 +6228,7 @@ export default function App() {
                       <div className="aq-meta-row">
                         <span className="aq-meta-label">Este mes</span>
                         <span className="aq-meta-val">{CLP(actual.monto)}</span>
-                        <span className="aq-meta-label">Meta</span>
+                        <span className="aq-meta-label">{superada ? "Meta anterior" : "Meta"}</span>
                         <span className="aq-meta-val">{CLP(meta)}</span>
                         <span className="aq-meta-label">Diferencia</span>
                         <span className="aq-meta-val" style={{ color: superada ? "#1a7a45" : "#b42318" }}>
@@ -6244,7 +6248,7 @@ export default function App() {
                         </div>
                       </div>
                       <p className="aq-mini" style={{ marginTop: 6, color: "var(--muted)" }}>
-                        La meta se actualiza automáticamente con el mes de mayor ingreso registrado. {superada ? "¡Nuevo récord este mes!" : `Faltan ${CLP(meta - actual.monto)} para superarla.`}
+                        La meta se actualiza automáticamente con el mes de mayor ingreso registrado. {superada ? `¡Nuevo récord este mes! Supera en ${CLP(actual.monto - meta)} al récord anterior (${mejor.label}); al cerrar el mes pasa a ser la nueva meta.` : `Faltan ${CLP(meta - actual.monto)} para superarla.`}
                       </p>
                     </section>
                   );
