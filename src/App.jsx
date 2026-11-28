@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
+import Compras from "./Compras.jsx";
 
 // ── Valores de enums (tal cual están en Postgres) ────────────
 const TIPOS_PAGO = ["Efectivo", "Transferencia / Medio Digital", "Tarjeta", "Plan PrePago", "Por Cobrar", "Pedido Pagado"];
@@ -435,6 +436,7 @@ function montoCompraProveedor(entrega) {
 }
 // "20 rec. 20L × $600 · 5 bid. nuevo 20L × $2.200" (o "monto digitado" en cierres antiguos).
 function textoCantProv(d) {
+  if (d?.detalleCompra) return d.detalleCompra;
   if (!d || !d.cant) return "";
   const fmt = (n) => "$" + Number(n || 0).toLocaleString("es-CL");
   const partes = CAMPOS_PRECIO_PROV.filter(({ k }) => d.cant[k] > 0)
@@ -831,6 +833,30 @@ async function descargarResumenEjecutivo(ger) {
 // fin del mes consultado), para que lo pendiente de un mes que se resuelve (rendición o
 // pago de factura) en un mes posterior se refleje correctamente y no quede "perdido".
 // "Costo recargas del mes" en cambio SÍ es un flujo y se mantiene acotado al mes exacto.
+// ── Compras registradas en la app (menú Compras, desde nov-2026; no pasan por DT) ──
+// Devuelve las compras vigentes (no anuladas) creadas antes de limiteSup (YYYY-MM-DD, exclusivo)
+// con sus ítems. Si la tabla aún no existe, devuelve [].
+async function cargarComprasApp(limiteSup) {
+  try {
+    const { data: cs, error } = await traerTodo(() => {
+      let q = supabase.from("compras").select("*").eq("anulada", false);
+      if (limiteSup) q = q.lt("fecha", limiteSup);
+      return q.order("id", { ascending: true });
+    });
+    if (error) return [];
+    const ids = (cs || []).map((c) => c.id);
+    const its = {};
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data } = await supabase.from("compra_items").select("*").in("compra_id", ids.slice(i, i + 200));
+      (data || []).forEach((it) => { (its[it.compra_id] = its[it.compra_id] || []).push(it); });
+    }
+    return (cs || []).map((c) => ({ ...c, items: its[c.id] || [] }));
+  } catch { return []; }
+}
+function detalleCompraApp(c) {
+  return (c.items || []).map((it) => `${Number(it.cantidad).toLocaleString("es-CL")} ${it.descripcion}`).join(" · ") || "sin ítems";
+}
+
 async function calcularCajaMes(mesKey) {
   await cargarPreciosProveedor();
   const efectivo = {
@@ -963,6 +989,59 @@ async function calcularCajaMes(mesKey) {
         }
       }
     });
+    // Compras del menú Compras (app). Pagadas en efectivo → descuentan de la caja de quien compró
+    // (general → "compras", proveedor → "compra proveedor pagada"). Pendientes → pendiente proveedor.
+    const comprasApp = await cargarComprasApp(limiteSup);
+    comprasApp.forEach((c) => {
+      const chofer = (c.comprador || "").trim() || "Sin chofer";
+      const m = Number(c.total) || 0;
+      const gN = normGuia(c.numero);
+      const pagadaApp = pagadosSet.has(gN);
+      const pagada = c.estado_pago === "pagado" || pagadaApp;
+      const abonado = abonadoMap[gN] || 0;
+      generadoProv += m;
+      if (pagada) pagadoProvTotal += m; else pagadoProvTotal += abonado;
+      if (c.estado_pago === "pagado" && c.medio_pago === "efectivo_ruta") {
+        const sc = slotChofer(chofer);
+        if (c.clasificacion === "general") {
+          efectivo.comprasNoRend += m; sc.comprasNoRend += m;
+          efectivo.compras.push({ guide: c.numero, monto: m, tipo: "Compra general · " + c.proveedor_nombre, chofer });
+        } else {
+          efectivo.compraProvPagado += m; sc.compraProvPagado += m;
+          efectivo.compraProvPagadoDet.push({ guide: c.numero, monto: m, proveedor: c.proveedor_nombre, chofer });
+        }
+      }
+      const saldo = Math.max(0, m - abonado);
+      if (!pagada && saldo > 0) {
+        provPendiente.total += saldo; provPendiente.count += 1;
+        const nom = c.proveedor_nombre;
+        const slot = provPendiente.proveedores.find((x) => x.proveedor === nom);
+        if (slot) {
+          slot.monto += saldo; slot.count += 1; slot.guias.push(c.numero);
+          if (!slot.choferes.includes(chofer)) slot.choferes.push(chofer);
+          slot.facturas.push({ guide: c.numero, monto: saldo, chofer });
+        } else {
+          provPendiente.proveedores.push({ proveedor: nom, monto: saldo, count: 1, guias: [c.numero], choferes: [chofer], facturas: [{ guide: c.numero, monto: saldo, chofer }] });
+        }
+      }
+      // Costo recargas del mes (flujo): recargas de agua compradas en el mes.
+      if (String(c.fecha).slice(0, 7) === mesKey) {
+        let u20 = 0, u12 = 0, cst = 0;
+        (c.items || []).forEach((it) => {
+          if (it.codigo === "recarga_20") { u20 += Number(it.cantidad) || 0; cst += Number(it.subtotal) || 0; }
+          else if (it.codigo === "recarga_1012") { u12 += Number(it.cantidad) || 0; cst += Number(it.subtotal) || 0; }
+        });
+        if (u20 || u12) {
+          costo.total += cst; costo.u20 += u20; costo.u12 += u12;
+          const dia = String(c.fecha);
+          if (!diasCosto[dia]) diasCosto[dia] = { dia, total: 0, u20: 0, u12: 0, u10: 0, items: [] };
+          const d = diasCosto[dia];
+          d.total += cst; d.u20 += u20; d.u12 += u12;
+          d.items.push({ guide: c.numero, proveedor: c.proveedor_nombre, u20, u12, u10: 0, costo: cst });
+        }
+      }
+    });
+
     efectivo.aRendir = efectivo.recaudacion - efectivo.comprasNoRend - efectivo.compraProvPagado - efectivo.rendicion;
     efectivo.choferes = Object.values(chofMap).map((c) => ({
       ...c, aRendir: c.recaudacion - c.comprasNoRend - c.compraProvPagado - c.rendicion,
@@ -1732,6 +1811,36 @@ export default function App() {
           respaldo_path: pago?.respaldo_path || null,
         });
       });
+      // Compras del menú Compras (app): misma lista, pagables y abonables igual que las de DT.
+      const comprasApp = await cargarComprasApp(null);
+      comprasApp.forEach((c) => {
+        if (!(Number(c.total) > 0)) return; // por foto sin total: se completa primero en Compras
+        const gN = normGuia(c.numero);
+        const pago = pagosMap[gN];
+        const pagadoApp = !!(pago && pago.pagado);
+        const pagadoReg = c.estado_pago === "pagado";
+        const abonado = Number(pago?.abonado) || 0;
+        const monto = Number(c.total) || 0;
+        const fD = parseFechaDT(String(c.fecha) + "T12:00:00-03:00");
+        lista.push({
+          origenMonto: "compra", cant: null, precios: null,
+          detalleCompra: detalleCompraApp(c) + (c.clasificacion === "general" ? " · compra general" : ""),
+          fecha_deuda: fD ? fD.toISOString() : null,
+          fecha_deuda_txt: fD ? fechaSantiago(fD) : String(c.fecha),
+          mes_deuda: String(c.fecha).slice(0, 7),
+          // Mismo nombre que usa DT para agrupar con sus compras antiguas (p. ej. "699-1 - Aguas Altas").
+          numero_guia: c.numero, proveedor: PROVEEDORES_COMPRA.find((x) => x.label.toLowerCase() === String(c.proveedor_nombre).toLowerCase())?.value || c.proveedor_nombre, monto, abonado,
+          saldo: Math.max(0, monto - abonado),
+          chofer: (c.comprador || "").trim() || "Sin chofer",
+          mes: String(c.fecha).slice(0, 7),
+          pagado: pagadoApp || pagadoReg,
+          origenPago: pagadoApp ? "app" : (pagadoReg ? "compra" : null),
+          fecha_pago: pago?.fecha_pago || c.fecha_pago || null,
+          pagado_por: pago?.pagado_por || c.registrado_por || null,
+          respaldo_path: pago?.respaldo_path || null,
+          esCompraApp: true,
+        });
+      });
       lista.sort((a, b) => Number(a.pagado) - Number(b.pagado) || String(b.fecha_deuda || "").localeCompare(String(a.fecha_deuda || "")) || b.monto - a.monto);
       setDeudasProv(lista);
     } catch (e) {
@@ -2405,7 +2514,27 @@ export default function App() {
       ]);
       if (rI.error) throw rI.error;
       if (rE.error) throw rE.error;
-      setCargaRutas({ pedidos: vig, items: rI.data || [], entregas: rE.data || [] });
+      // Compras de agua del menú Compras (desde hoy): se suman al resumen como "a comprar" de quien compra.
+      const pseudo = [], pseudoItems = [];
+      try {
+        const { data: cs } = await supabase.from("compras").select("id, numero, fecha, comprador, proveedor_nombre").eq("anulada", false).gte("fecha", hoy);
+        const ids = (cs || []).map((c) => c.id);
+        const { data: its } = ids.length ? await supabase.from("compra_items").select("compra_id, codigo, cantidad").in("compra_id", ids) : { data: [] };
+        (cs || []).forEach((c) => {
+          const cant = { recarga_20: 0, recarga_1012: 0, bidon_nuevo_20: 0, bidon_nuevo_12: 0 };
+          (its || []).filter((it) => it.compra_id === c.id && cant[it.codigo] !== undefined).forEach((it) => { cant[it.codigo] += Number(it.cantidad) || 0; });
+          if (!CAMPOS_PRECIO_PROV.some(({ k }) => cant[k] > 0)) return;
+          const id = "compra-" + c.id;
+          pseudo.push({
+            id, numero_guia: c.numero, cliente_id: null, domicilio_id: null, creado_por: c.comprador || "",
+            fecha_min_entrega: c.fecha + "T12:00:00-03:00", dt_route_id: null, estado_sync: "app", observacion: null,
+            compra_proveedor: c.proveedor_nombre, compra_recarga_20: cant.recarga_20, compra_recarga_1012: cant.recarga_1012,
+            compra_bidon_nuevo_20: cant.bidon_nuevo_20, compra_bidon_nuevo_12: cant.bidon_nuevo_12, _compraApp: true,
+          });
+          pseudoItems.push({ pedido_id: id, producto_id: null, nombre: "Compra", codigo: "CP1", cantidad: 1 });
+        });
+      } catch { /* sin compras de la app */ }
+      setCargaRutas({ pedidos: [...vig, ...pseudo], items: [...(rI.data || []), ...pseudoItems], entregas: rE.data || [] });
     } catch (e) {
       setErrorCR(mensajeError(e, "No se pudo cargar el resumen de rutas."));
     } finally {
@@ -5149,8 +5278,8 @@ export default function App() {
     if (items.length === 0) return "Agrega al menos un producto.";
     if (items.some((it) => !it.producto_id || Number(it.cantidad) <= 0)) return "Revisa cantidades y productos de las líneas.";
     if (tipoDocumento === "factura" && !rutFactura.trim()) return "Para factura necesitas el RUT de facturación.";
-    if (esPedidoCompra && compraTieneCantidades(compraDet) && !compraDet.proveedor.trim())
-      return "Indica el proveedor de la compra.";
+    if (esPedidoCompra)
+      return "Las compras ya no se ingresan como pedido: regístrala en el menú Compras (no se envía a DispatchTrack).";
     if (esPedidoCompra && CAMPOS_PRECIO_PROV.some(({ k }) => Number(compraDet[k]) < 0))
       return "Las cantidades de la compra no pueden ser negativas.";
     if (consumePlan && planPrepago && unidadesPlan > (planPrepago.unidades_saldo ?? 0))
@@ -5772,6 +5901,7 @@ export default function App() {
             {rol !== "gerencial" && rol !== "distribuidor" && (
               <button className={vista === "cobranzas" ? "on" : ""} onClick={abrirCobranzas}>Cobranzas</button>
             )}
+            <button className={vista === "compras" ? "on" : ""} onClick={() => setVista("compras")}>Compras</button>
             {(rol === "admin" || rol === "operador" || puedeFine) && (
               <button className={vista === "deudasprov" ? "on" : ""} onClick={() => setVista("deudasprov")}>{rol === "gerencial" ? "Proveedores · Fine" : "Pagos proveedor"}</button>
             )}
@@ -6920,7 +7050,7 @@ export default function App() {
                                   <em className="aq-det-chofer">
                                     Generada {d.fecha_deuda_txt} · {d.origenPago === "app"
                                       ? `Pagado por ${d.pagado_por || "—"}${d.fecha_pago ? " · " + new Date(d.fecha_pago).toLocaleDateString("es-CL") : ""}`
-                                      : "Pagado (DispatchTrack)"}
+                                      : d.origenPago === "compra" ? "Pagada al registrar la compra" : "Pagado (DispatchTrack)"}
                                   </em>
                                   <em className="aq-det-chofer">{textoCantProv(d)}</em>
                                 </span>
@@ -7323,6 +7453,10 @@ export default function App() {
 
         {/* ===================== BIDONES PENDIENTES DE RETIRO (admin/operador) ===================== */}
         {/* ===================== PEDIDOS SUMUP ===================== */}
+        {credsListas && vista === "compras" && (
+          <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
+        )}
+
         {credsListas && vista === "sumup" && (rol === "admin" || rol === "operador") && (() => {
           const prodPorCod = {};
           productos.forEach((p) => { prodPorCod[p.codigo] = p; });
@@ -7682,7 +7816,7 @@ export default function App() {
                   const totComp = {};
                   compras.filter((c) => !c.gest).forEach((c) => { const d = compraDePedido(c.p); sumarCompra(totComp, d); sumarCompra(compDia, d); });
                   const rutas = [...new Set(peds.map((p) => p.dt_route_id).filter(Boolean))];
-                  const sinRuta = peds.filter((p) => !p.dt_route_id).length;
+                  const sinRuta = peds.filter((p) => !p.dt_route_id && !p._compraApp).length;
                   return { ch, peds, ventas, compras, gestionados, tot, totComp, rutas, sinRuta };
                 });
                 const etiqueta = f === hoy ? "Hoy · " : f === manana ? "Mañana · " : "";
@@ -7748,7 +7882,8 @@ export default function App() {
                                             : "Sin cantidades registradas"}
                                         </em>
                                       </span>
-                                      {!editando && (
+                                      {p._compraApp && <span className="aq-badge ok">Menú Compras</span>}
+                                      {!editando && !p._compraApp && (
                                         <button className="aq-link" onClick={() => setCompraEdit({ id: p.id, guia: p.numero_guia, ...c })}>
                                           {compraTieneCantidades(c) ? "Editar" : "Registrar"}
                                         </button>
@@ -9564,24 +9699,13 @@ export default function App() {
 
                 {/* Compra a proveedor: cantidades registradas en la app */}
                 {esPedidoCompra && (
-                <section className="aq-card">
-                  <h2>Compra a proveedor</h2>
+                <section className="aq-card aq-warn">
+                  <h2>Las compras ahora van en el menú Compras</h2>
                   <p className="aq-muted" style={{ marginTop: 0 }}>
-                    Si es una compra de agua o bidones, registra aquí qué se va a comprar. Aparece en el resumen de carga.
-                    Si es otra compra (combustible, insumos), déjalo en blanco.
+                    Desde nov-2026 las compras (generales y a proveedores) se registran en Aquatrisq y ya no se envían a DispatchTrack.
+                    Quita la línea "Compra" de este pedido y regístrala allá.
                   </p>
-                  <div className="aq-grid">
-                    <label>Proveedor
-                      <SelectProveedorCompra value={compraDet.proveedor}
-                        onChange={(v) => setCompraDet({ ...compraDet, proveedor: v })} />
-                    </label>
-                    {CAMPOS_PRECIO_PROV.map(({ k, label }) => (
-                      <label key={k}>{label}
-                        <input className="aq-num" type="number" min="0" step="1" value={compraDet[k]}
-                          onChange={(e) => setCompraDet({ ...compraDet, [k]: Math.max(0, Math.round(Number(e.target.value) || 0)) })} />
-                      </label>
-                    ))}
-                  </div>
+                  <button className="aq-btn-sec" onClick={() => setVista("compras")}>Ir a Compras</button>
                 </section>
                 )}
 
