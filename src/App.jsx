@@ -1614,7 +1614,7 @@ export default function App() {
           const lotes = [];
           for (let i = 0; i < guias.length; i += 200) lotes.push(guias.slice(i, i + 200));
           const resultados = await Promise.all(
-            lotes.map((lote) => supabase.from("pedidos").select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable").in("numero_guia", lote))
+            lotes.map((lote) => supabase.from("pedidos").select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable, cobro_abonado").in("numero_guia", lote))
           );
           resultados.forEach(({ data }) => { pp = pp.concat(data || []); });
         }
@@ -1623,7 +1623,8 @@ export default function App() {
           if (p.cobro_cobrado || p.cobro_incobrable) return;
           const e = entByGuide[p.numero_guia];
           const g = e?.gestionado_en ? new Date(e.gestionado_en).getTime() : null;
-          if (g && (ahora - g) > 30 * 86400000) { venc30.monto += Number(p.monto_total) || 0; venc30.count += 1; }
+          const saldoP = Math.max(0, (Number(p.monto_total) || 0) - (Number(p.cobro_abonado) || 0));
+          if (g && saldoP > 0 && (ahora - g) > 30 * 86400000) { venc30.monto += saldoP; venc30.count += 1; }
         });
       } catch { /* si falla, dejamos venc30 en cero */ }
 
@@ -3941,7 +3942,7 @@ export default function App() {
     try {
       const { data: pp } = await supabase
         .from("pedidos")
-        .select("numero_guia, cobro_cobrado, cobro_at, cobro_fecha_pago")
+        .select("numero_guia, cobro_cobrado, cobro_incobrable, cobro_at, cobro_fecha_pago")
         .eq("cliente_id", c.id);
       const guias = (pp || []).map((x) => x.numero_guia).filter(Boolean);
       if (!guias.length) return;
@@ -3952,7 +3953,7 @@ export default function App() {
       if (!conNoPago.length) return; // nunca entró en no-pago → sin semáforo
       // Días que tardó/lleva en pagar: si está cobrado, entrega→fecha REAL de pago
       // (si pagó antes de la entrega cuenta 0); si no, entrega→hoy.
-      let diasMax = 0, hayDeuda = false;
+      let diasMax = 0, diasDeuda = 0, diasHist = 0, hayDeuda = false;
       conNoPago.forEach((x) => {
         const e = pagoNoMap[x.numero_guia];
         const g = e?.gestionado_en ? new Date(e.gestionado_en).getTime() : null;
@@ -3961,19 +3962,22 @@ export default function App() {
         if (x.cobro_cobrado) {
           const fin = fechaPagoRealMs(x) ?? g;
           d = Math.max(0, Math.floor((fin - g) / 86400000));
-        } else {
+          if (d > diasHist) diasHist = d;
+        } else if (!x.cobro_incobrable) {
           hayDeuda = true;
           d = Math.floor((Date.now() - g) / 86400000);
-        }
+          if (d > diasDeuda) diasDeuda = d;
+        } else return;
         if (d > diasMax) diasMax = d;
       });
       let cls;
       if (diasMax >= 16) cls = "rojo"; else if (diasMax >= 6) cls = "amarillo"; else cls = "verde";
       let label;
       if (hayDeuda) {
-        label = cls === "rojo" ? `Moroso · ${diasMax} días sin pagar`
-              : cls === "amarillo" ? `Pago lento · ${diasMax} días sin pagar`
-              : `Al día · ${diasMax} días`;
+        // Días de la deuda actual (no del historial); si el historial pesa más, se indica aparte.
+        const hist = diasHist > diasDeuda ? `; antes pagó hasta en ${diasHist} días` : "";
+        label = (cls === "rojo" ? "Moroso" : cls === "amarillo" ? "Pago lento" : "Al día")
+              + ` · deuda actual de ${diasDeuda} día(s)${hist}`;
       } else {
         label = cls === "rojo" ? `Historial moroso · pagó hasta en ${diasMax} días`
               : cls === "amarillo" ? `Pago lento · pagó hasta en ${diasMax} días`
@@ -4861,17 +4865,21 @@ export default function App() {
     try {
       const { data: pp } = await supabase
         .from("pedidos")
-        .select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable")
+        .select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable, cobro_abonado")
         .eq("cliente_id", c.id);
       const guias = (pp || []).filter((x) => x.numero_guia && !x.cobro_cobrado && !x.cobro_incobrable).map((x) => x.numero_guia);
       if (guias.length) {
         const { data: ents } = await supabase.from("dt_entregas").select("*").in("guide", guias);
-        const deudaGuias = (ents || []).filter((e) => esPagoNo(e)).map((e) => e.guide);
-        if (deudaGuias.length) {
-          const monto = (pp || [])
-            .filter((x) => deudaGuias.includes(x.numero_guia))
-            .reduce((s, x) => s + (Number(x.monto_total) || 0), 0);
-          setAvisoDeuda({ guias: deudaGuias, monto });
+        const guiasPagoNo = [...new Set((ents || []).filter((e) => esPagoNo(e)).map((e) => e.guide))];
+        // Saldo real = monto - abonos (p. ej. saldo a favor aplicado); las guías ya cubiertas no cuentan.
+        const conSaldo = (pp || [])
+          .filter((x) => guiasPagoNo.includes(x.numero_guia))
+          .map((x) => ({ guia: x.numero_guia, saldo: Math.max(0, (Number(x.monto_total) || 0) - (Number(x.cobro_abonado) || 0)), abonado: Number(x.cobro_abonado) || 0 }))
+          .filter((x) => x.saldo > 0);
+        if (conSaldo.length) {
+          const monto = conSaldo.reduce((s, x) => s + x.saldo, 0);
+          const abonado = conSaldo.reduce((s, x) => s + x.abonado, 0);
+          setAvisoDeuda({ guias: conSaldo.map((x) => x.guia), monto, abonado });
         }
       }
     } catch { /* si falla (RLS), no bloqueamos el flujo */ }
@@ -5469,7 +5477,7 @@ export default function App() {
       tieneEstado: ped.some((p) => p.estado_entrega != null || p.estado != null),
       // Gestión de cobro
       deudaCount: conDeuda.length,
-      deudaMonto: conDeuda.reduce((s, p) => s + (Number(p.monto_total) || 0), 0),
+      deudaMonto: conDeuda.reduce((s, p) => s + Math.max(0, (Number(p.monto_total) || 0) - (Number(p.cobro_abonado) || 0)), 0),
       cobrados: ped.filter((p) => p.cobro_cobrado).length,
       recuperados: ped.filter((p) => p.cobro_recuperado).length,
       // Compra Proveedor (Aguas Altas) y Rendición Efectivo
@@ -9398,7 +9406,7 @@ export default function App() {
                   <div className={"aq-resumen-tile " + (avisoDeuda ? "warn" : "ok")}>
                     <span className="aq-resumen-lbl">Deuda pendiente</span>
                     <strong>{avisoDeuda ? CLP(avisoDeuda.monto) : "Sin deuda"}</strong>
-                    <em>{avisoDeuda ? `${avisoDeuda.guias.length} entrega(s): ${avisoDeuda.guias.join(", ")}` : "Al día con sus entregas"}</em>
+                    <em>{avisoDeuda ? `${avisoDeuda.guias.length} entrega(s): ${avisoDeuda.guias.join(", ")}${avisoDeuda.abonado > 0 ? ` · ya descontado abono de ${CLP(avisoDeuda.abonado)}` : ""}` : "Al día con sus entregas"}</em>
                   </div>
                   <div className={"aq-resumen-tile " + (semaforoCli ? ({ rojo: "bad", amarillo: "warn", verde: "ok" }[semaforoCli.cls] || "") : "ok")}>
                     <span className="aq-resumen-cara" role="img" aria-label="ánimo del comportamiento de pago">
