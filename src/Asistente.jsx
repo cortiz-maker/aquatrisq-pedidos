@@ -1,16 +1,13 @@
 // ── Asistente por voz (FASE 1, solo consultas) ─────────────────────────
 // Botón flotante con micrófono. Dicta en español de Chile (reconocimiento del navegador;
 // si no está disponible, se escribe), envía la conversación a la función "asistente" y
-// lee la respuesta en voz alta. Por ahora solo se muestra en el ambiente de desarrollo
-// y para admin/operador (César y Jorge).
+// lee la respuesta en voz alta. Fase 1: visible solo para admin/operador (César y Jorge);
+// los choferes no lo ven. Como solo consulta, se activa directo en la app (29-nov-2026).
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { SUPABASE_URL } from "./config.js";
 
-const DOMINIO_PRODUCCION = "aquatrisq-pedidos.vercel.app";
-export const asistenteHabilitado = (rol) =>
-  (rol === "admin" || rol === "operador") &&
-  typeof window !== "undefined" && window.location.hostname !== DOMINIO_PRODUCCION;
+export const asistenteHabilitado = (rol) => rol === "admin" || rol === "operador";
 
 const Reconocimiento = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
@@ -92,7 +89,7 @@ export default function Asistente() {
       {abierto && (
         <div className="as-panel" role="dialog" aria-label="Asistente Aquatrisq">
           <div className="as-head">
-            <div><strong>Asistente Trisq</strong><span>Desarrollo · solo consultas</span></div>
+            <div><strong>Asistente Trisq</strong><span>Beta · solo consultas</span></div>
             <div className="as-head-btns">
               <button onClick={() => { setVoz(!voz); window.speechSynthesis?.cancel(); }} aria-label={voz ? "Silenciar" : "Activar voz"}>{voz ? "🔊" : "🔇"}</button>
               <button onClick={() => { setMensajes([]); window.speechSynthesis?.cancel(); }} aria-label="Nueva conversación">↺</button>
