@@ -139,6 +139,8 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
     avisos.sumup > 0 && { v: "sumup", t: "Pedidos SumUp por validar", n: avisos.sumup, c: "ambar" },
     avisos.bidones > 0 && { v: "bidones", t: "Bidones por retirar", n: avisos.bidones, c: "ambar" },
   ].filter(Boolean);
+  const [menu, setMenu] = useState(false);
+  const totalAvisos = (avisos.facturas || 0) + (avisos.boletas || 0) + (avisos.sumup || 0);
   const saludo = (() => { const h = new Date().getHours(); return h < 12 ? "Buenos días" : h < 20 ? "Buenas tardes" : "Buenas noches"; })();
 
 
@@ -170,14 +172,53 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
   return (
     <section className={"or-wrap tema-" + tema}>
       <style>{css}</style>
-      <div className="or-top">
-        <div><span className="or-hola">{saludo},</span> <strong>{nombre}</strong></div>
-        <div className="or-top-btns">
-          <button onClick={() => setTema(TEMAS[(TEMAS.indexOf(tema) + 1) % TEMAS.length])} aria-label="Cambiar colores" title="Cambiar colores">🎨</button>
-          <button onClick={onClasico}>Clásico</button>
-          <button onClick={onSalir}>Salir</button>
-        </div>
+      <div className="or-bg" aria-hidden="true">
+        {[8, 22, 37, 55, 68, 83, 93].map((x, k) => <span key={k} className="or-burb" style={{ left: `${x}%`, animationDelay: `${k * 1.7}s`, animationDuration: `${9 + (k % 3) * 3}s`, width: 8 + (k % 3) * 6, height: 8 + (k % 3) * 6 }} />)}
       </div>
+      <div className="or-top">
+        <div className="or-saludo"><span className="or-hola">{saludo},</span> <strong>{nombre}</strong></div>
+        <button className="or-menu-btn" onClick={() => setMenu(true)} aria-label="Menú">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="5" r="2" fill="currentColor" /><circle cx="12" cy="12" r="2" fill="currentColor" /><circle cx="12" cy="19" r="2" fill="currentColor" /></svg>
+          {totalAvisos > 0 && <span className="or-menu-punto" />}
+        </button>
+      </div>
+
+      {menu && (
+        <div className="or-menu-velo" onClick={() => setMenu(false)}>
+          <div className="or-menu" onClick={(e) => e.stopPropagation()} role="menu">
+            {hoy.length > 0 && (
+              <>
+                <div className="or-card-tit">Lo de hoy</div>
+                {hoy.map((h) => (
+                  <button key={h.v} className="or-fila" onClick={() => { setMenu(false); onIr(h.v); }}>
+                    <span>{h.t}</span><span className={"or-pill " + h.c}>{h.n}</span>
+                  </button>
+                ))}
+              </>
+            )}
+            <div className="or-card-tit" style={{ marginTop: 10 }}>Secciones</div>
+            <div className="or-mas">
+              {MAS.map((m) => (
+                <button key={m.v} onClick={() => { setMenu(false); onIr(m.v); }}>
+                  {m.l}{m.badge && avisos[m.badge] > 0 && <span className="or-pill rojo">{avisos[m.badge]}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="or-card-tit" style={{ marginTop: 12 }}>Colores</div>
+            <div className="or-paletas">
+              {TEMAS.map((t) => (
+                <button key={t} className={"or-paleta p-" + t + (tema === t ? " on" : "")} onClick={() => setTema(t)}>
+                  <span /> {t === "oceano" ? "Océano" : t === "turquesa" ? "Turquesa" : "Vidrio"}
+                </button>
+              ))}
+            </div>
+            <div className="or-menu-pie">
+              <button onClick={() => { setMenu(false); onClasico(); }}>Diseño clásico</button>
+              <button onClick={() => { setMenu(false); onSalir(); }}>Salir</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="or-orbita" ref={orbitaRef} onPointerDown={bajar}>
         <div className="or-fondo" />
@@ -274,27 +315,6 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
         </button>
       )}
 
-      {hoy.length > 0 && (
-        <div className="or-card">
-          <div className="or-card-tit">Lo de hoy</div>
-          {hoy.map((h) => (
-            <button key={h.v} className="or-fila" onClick={() => onIr(h.v)}>
-              <span>{h.t}</span><span className={"or-pill " + h.c}>{h.n}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="or-card">
-        <div className="or-card-tit">Más</div>
-        <div className="or-mas">
-          {MAS.map((m) => (
-            <button key={m.v} onClick={() => onIr(m.v)}>
-              {m.l}{m.badge && avisos[m.badge] > 0 && <span className="or-pill rojo">{avisos[m.badge]}</span>}
-            </button>
-          ))}
-        </div>
-      </div>
     </section>
   );
 }
@@ -409,6 +429,49 @@ const css = `
 .tema-vidrio .or-aro { border:2px solid rgba(26,140,255,.25); box-shadow:0 0 22px rgba(26,140,255,.25); }
 .tema-vidrio .or-centro { box-shadow:0 18px 44px rgba(10,95,224,.30), 0 0 0 3px #fff, 0 0 0 6px #7cc4ff, 0 0 40px 10px rgba(124,196,255,.45); }
 .tema-vidrio .or-fondo { opacity:.7; }
+/* ── Fondo vivo a pantalla completa + acabado "HD" ─────────────── */
+.or-wrap { position:relative; z-index:1; min-height:calc(100svh - 24px); display:flex; flex-direction:column; }
+.or-wrap .or-orbita { margin-top:auto; width:min(96vw, 430px); }
+.or-wrap .or-meta { margin-bottom:auto; }
+.or-bg { position:fixed; inset:0; z-index:-1; overflow:hidden; pointer-events:none; }
+.tema-oceano .or-bg { background:radial-gradient(120% 70% at 50% 0%, #7fd3ff 0%, rgba(127,211,255,0) 60%), linear-gradient(165deg, #1fb6ff 0%, #0a7cff 42%, #2f4cff 78%, #5a2df0 100%); }
+.tema-turquesa .or-bg { background:radial-gradient(120% 70% at 50% 0%, #8ff5ff 0%, rgba(143,245,255,0) 60%), linear-gradient(165deg, #12e0d4 0%, #00b8d4 40%, #0088c8 75%, #0060b0 100%); }
+.tema-vidrio .or-bg { background:radial-gradient(120% 70% at 50% 0%, #ffffff 0%, rgba(255,255,255,0) 55%), linear-gradient(165deg, #b9ecff 0%, #8fd8ff 45%, #a9b8ff 100%); }
+.or-burb { position:absolute; bottom:-30px; border-radius:50%; background:radial-gradient(circle at 30% 30%, rgba(255,255,255,.9), rgba(255,255,255,.15) 70%); box-shadow:0 0 10px rgba(255,255,255,.35); animation:or-sube 12s linear infinite; }
+@keyframes or-sube { 0% { transform:translateY(0) translateX(0); opacity:0; } 10% { opacity:.8; } 50% { transform:translateY(-55vh) translateX(10px); } 100% { transform:translateY(-110vh) translateX(-8px); opacity:0; } }
+.or-top { margin:6px 4px 4px; }
+.or-saludo { font-size:19px; }
+.tema-oceano .or-saludo, .tema-turquesa .or-saludo { color:#fff; text-shadow:0 2px 8px rgba(0,30,90,.35); }
+.tema-oceano .or-hola, .tema-turquesa .or-hola { color:rgba(255,255,255,.85); }
+.or-menu-btn { position:relative; width:42px; height:42px; border-radius:50%; border:none; cursor:pointer; display:flex; align-items:center; justify-content:center;
+  background:rgba(255,255,255,.22); color:#fff; box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55), 0 6px 16px rgba(0,30,90,.25); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+.tema-vidrio .or-menu-btn { background:rgba(255,255,255,.7); color:#1f2d6b; }
+.or-menu-punto { position:absolute; top:-2px; right:-2px; width:10px; height:10px; border-radius:50%; background:#ff3b5c; box-shadow:0 0 0 2px #fff; }
+.or-menu-velo { position:fixed; inset:0; z-index:80; background:rgba(5,20,60,.25); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); animation:or-aparece .18s ease-out; }
+.or-menu { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:12px; width:min(330px, calc(100vw - 24px)); max-height:calc(100vh - 40px); overflow-y:auto;
+  background:#fff; border-radius:20px; padding:14px; box-shadow:0 20px 50px rgba(5,20,60,.35); transform-origin:top right; animation:or-despliega .22s cubic-bezier(.2,1.2,.4,1); }
+@keyframes or-aparece { from { opacity:0; } }
+@keyframes or-despliega { from { opacity:0; transform:scale(.85); } }
+.or-paletas { display:flex; gap:8px; flex-wrap:wrap; }
+.or-paleta { display:flex; align-items:center; gap:6px; border:1px solid #dbe6f3; background:#fff; border-radius:18px; padding:6px 10px 6px 6px; font:inherit; font-size:13px; color:#1f2d6b; cursor:pointer; }
+.or-paleta span { width:20px; height:20px; border-radius:50%; }
+.or-paleta.on { border-color:#1a8cff; box-shadow:0 0 0 2px rgba(26,140,255,.25); }
+.p-oceano span { background:linear-gradient(135deg,#1fb6ff,#2f4cff); } .p-turquesa span { background:linear-gradient(135deg,#12e0d4,#0088c8); } .p-vidrio span { background:linear-gradient(135deg,#e8f8ff,#8fd8ff); box-shadow:inset 0 0 0 2px #7cc4ff; }
+.or-menu-pie { display:flex; gap:8px; margin-top:14px; padding-top:12px; border-top:1px solid #eef2f7; }
+.or-menu-pie button { flex:1; border:1px solid #dbe6f3; background:#f6f9fd; color:#1f2d6b; border-radius:12px; padding:9px; font:inherit; font-size:13px; cursor:pointer; }
+/* Burbujas "HD": más saturadas, brillo especular y halo de color */
+.tema-oceano .or-burbuja, .tema-turquesa .or-burbuja { width:58px; height:58px;
+  background:radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--g1) 55%, #fff) 0%, var(--g1) 38%, var(--g2) 100%);
+  box-shadow:0 0 0 2.5px rgba(255,255,255,.85), 0 0 22px 3px color-mix(in srgb, var(--g1) 70%, transparent), 0 12px 24px rgba(0,20,80,.35), inset 0 -8px 12px rgba(0,0,0,.18), inset 0 3px 6px rgba(255,255,255,.6); }
+.tema-oceano .or-txt, .tema-turquesa .or-txt { color:#fff; text-shadow:0 1px 2px rgba(0,20,70,.55), 0 0 10px rgba(0,30,90,.35); }
+.tema-oceano .or-aro, .tema-turquesa .or-aro { border:2px dashed rgba(255,255,255,.6); }
+.tema-oceano .or-aro2, .tema-turquesa .or-aro2 { border:1.5px solid rgba(255,255,255,.35); box-shadow:0 0 40px rgba(255,255,255,.25) inset; }
+.tema-oceano .or-halo, .tema-turquesa .or-halo { background:radial-gradient(circle, rgba(255,255,255,.55) 0%, rgba(255,255,255,.16) 36%, transparent 64%); }
+.tema-oceano .or-fondo, .tema-turquesa .or-fondo { opacity:.55; mix-blend-mode:screen; }
+.tema-oceano .or-centro, .tema-turquesa .or-centro { box-shadow:0 20px 50px rgba(0,20,90,.45), 0 0 0 4px #fff, 0 0 0 9px rgba(255,255,255,.35), 0 0 60px 14px rgba(255,255,255,.45), inset 0 -12px 26px rgba(10,95,224,.25); }
+.tema-oceano .or-meta, .tema-turquesa .or-meta { background:rgba(255,255,255,.2); color:#fff; border:1.5px solid rgba(255,255,255,.6); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); text-shadow:0 1px 2px rgba(0,20,70,.4); }
+.tema-oceano .or-meta.oro, .tema-turquesa .or-meta.oro { background:linear-gradient(180deg, rgba(255,226,120,.95), rgba(255,190,40,.95)); color:#5a3a00; border-color:#fff3c4; text-shadow:none; box-shadow:0 6px 20px rgba(255,180,0,.45); }
+.tema-vidrio .or-burbuja { width:58px; height:58px; box-shadow:0 0 0 3.5px var(--g1), 0 0 24px 4px color-mix(in srgb, var(--g1) 70%, transparent), 0 12px 22px rgba(20,60,140,.22); }
 @media (prefers-reduced-motion: reduce) { .or-centro, .or-halo, .or-aro { animation:none; } .or-nivel { transition:none; } }
 .or-card { background:rgba(255,255,255,.92); border:1px solid #e3ecf7; border-radius:18px; padding:10px 12px; margin-top:12px; box-shadow:0 6px 18px rgba(24,95,165,.06); }
 .or-card-tit { font-size:12px; color:#6b7a90; text-transform:uppercase; letter-spacing:.06em; margin-bottom:4px; }
