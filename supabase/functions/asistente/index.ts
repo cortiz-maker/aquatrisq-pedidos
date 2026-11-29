@@ -3,7 +3,7 @@
 // Asistente por voz de Aquatrisq — FASE 1 (solo consultas), nov-2026.
 // La app (rama desarrollo) envía el texto dictado y el historial corto de la conversación;
 // la función identifica al usuario por su sesión (o por la clave del atajo de iPhone),
-// verifica que sea admin u operador (César y Jorge) y usa Claude con herramientas de
+// verifica que sea el perfil admin (César) y usa Claude con herramientas de
 // SOLO LECTURA (funciones asis_* en la base). No crea, modifica ni borra nada.
 //
 // POST { mensajes: [{ role: "user"|"assistant", content: string }] }
@@ -14,7 +14,7 @@ const SRK = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") || "";
 const AK = Deno.env.get("ANTHROPIC_API_KEY") || "";
 const MODELO = Deno.env.get("ASISTENTE_MODEL") || Deno.env.get("ANTHROPIC_MODEL") || "claude-sonnet-4-5";
-const ROLES = ["admin", "operador"];
+const ROLES = ["admin"]; // fase 1: solo César
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-aq-atajo",
@@ -104,7 +104,7 @@ Deno.serve(async (req) => {
   try {
     if (req.method !== "POST") return json({ ok: false, error: "Método no permitido" }, 405);
     const u = await usuario(req);
-    if (!u) return json({ ok: false, error: "Sin acceso al asistente (solo admin y operador por ahora)." }, 403);
+    if (!u) return json({ ok: false, error: "Sin acceso al asistente (por ahora solo el perfil administrador)." }, 403);
     if (!AK) return json({ ok: false, error: "Falta la clave de IA en el servidor." }, 503);
     const body = await req.json().catch(() => ({}));
     const hist = (Array.isArray(body.mensajes) ? body.mensajes : [])

@@ -1,13 +1,13 @@
 // ── Asistente por voz (FASE 1, solo consultas) ─────────────────────────
 // Botón flotante con micrófono. Dicta en español de Chile (reconocimiento del navegador;
 // si no está disponible, se escribe), envía la conversación a la función "asistente" y
-// lee la respuesta en voz alta. Fase 1: visible solo para admin/operador (César y Jorge);
+// lee la respuesta en voz alta. Fase 1: visible solo para el perfil admin (César);
 // los choferes no lo ven. Como solo consulta, se activa directo en la app (29-nov-2026).
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { SUPABASE_URL } from "./config.js";
 
-export const asistenteHabilitado = (rol) => rol === "admin" || rol === "operador";
+export const asistenteHabilitado = (rol) => rol === "admin";
 
 const Reconocimiento = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
