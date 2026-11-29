@@ -3,6 +3,7 @@ import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
 import Compras from "./Compras.jsx";
 import Asistente, { asistenteHabilitado } from "./Asistente.jsx";
+import InicioOrbital, { BotonNuevoPedido, BarraCompacta } from "./InicioOrbital.jsx";
 
 // ── Valores de enums (tal cual están en Postgres) ────────────
 const TIPOS_PAGO = ["Efectivo", "Transferencia / Medio Digital", "Tarjeta", "Plan PrePago", "Por Cobrar", "Pedido Pagado"];
@@ -1142,7 +1143,7 @@ export default function App() {
   const [resultado, setResultado] = useState(null); // { ok, guia, sync, msg }
 
   // Navegación entre vistas: inicio (dashboard) | nuevo | mantenedor | confirmacion
-  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras"];
+  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras", "hub"];
   const [vista, setVista] = useState(() => {
     try {
       const guardada = sessionStorage.getItem("aq_vista");
@@ -3001,6 +3002,25 @@ export default function App() {
     if (!VISTAS_PERSISTIBLES.includes(vista)) return;
     try { sessionStorage.setItem("aq_vista", vista); } catch { /* noop */ }
   }, [vista]);
+
+  // ── Diseño nuevo "logo en órbita" (perfil admin; se puede volver al clásico) ──
+  const [layout, setLayout] = useState(() => { try { return localStorage.getItem("aq_layout") || "orbital"; } catch { return "orbital"; } });
+  const esOrbital = rol === "admin" && layout === "orbital";
+  useEffect(() => { try { localStorage.setItem("aq_layout", layout); } catch { /* noop */ } }, [layout]);
+  const llegoHub = useRef(false);
+  useEffect(() => {
+    if (!esOrbital) { if (vista === "hub") setVista("inicio"); return; }
+    if (!llegoHub.current && vista === "inicio") { llegoHub.current = true; setVista("hub"); }
+    else llegoHub.current = true;
+  }, [esOrbital, vista]);
+  const TITULOS_VISTA = { inicio: "Panel", nuevo: "Nuevo pedido", pedidos: "Pedidos", carga: "Carga de rutas", mantenedor: "Mantenedores",
+    cobranzas: "Cobranzas", compras: "Compras", deudasprov: "Pagos proveedor", cotizaciones: "Cotizaciones", facturas: "Facturas",
+    boletas: "Boletas", sumup: "SumUp", bidones: "Bidones", confirmacion: "Pedido ingresado" };
+  function irDesdeHub(v) {
+    if (v === "cobranzas") { abrirCobranzas(); return; }
+    if (v === "cotizaciones") setCotizEdit(null);
+    setVista(v);
+  }
 
   // ── Borrador del pedido en curso ──────────────────────────
   // Si el navegador recarga la página al cambiar de app (iPhone lo hace seguido), el pedido
@@ -5925,6 +5945,8 @@ export default function App() {
         </div>
       )}
 
+      {esOrbital && vista !== "hub" && <BarraCompacta titulo={TITULOS_VISTA[vista] || ""} onInicio={() => setVista("hub")} />}
+      {!esOrbital && (
       <header className="aq-header">
         <div className="aq-brand">
           <img src="/logo-aquatrisq.png" className="aq-logo" alt="Aquatrisq" />
@@ -5986,11 +6008,13 @@ export default function App() {
             )}
             <span className="aq-user" title={rol}>
               {perfilNombre} · {rol}
+              {rol === "admin" && <button className="aq-logout" onClick={() => { setLayout("orbital"); llegoHub.current = true; setVista("hub"); }}>Diseño nuevo</button>}
               <button className="aq-logout" onClick={cerrarSesion} aria-label="Cerrar sesión">Salir</button>
             </span>
           </nav>
         )}
       </header>
+      )}
 
       <main className="aq-main">
         {!credsListas && (
@@ -7504,6 +7528,22 @@ export default function App() {
         {/* ===================== BIDONES PENDIENTES DE RETIRO (admin/operador) ===================== */}
         {/* ===================== PEDIDOS SUMUP ===================== */}
         {credsListas && session && asistenteHabilitado(rol) && <Asistente />}
+        {credsListas && session && esOrbital && vista !== "nuevo" && vista !== "confirmacion" && <BotonNuevoPedido onClick={() => setVista("nuevo")} />}
+
+        {credsListas && esOrbital && vista === "hub" && (
+          <InicioOrbital
+            nombre={distChofer || "César"}
+            avisos={{
+              facturas: factPendGuias.size,
+              boletas: boletasPendLista.length,
+              sumup: sumupPorValidar.length,
+              bidones: bidonesPend ? bidonesPend.filter((b) => !b.bidones_retirados_en).reduce((s, b) => s + b.cantidad, 0) : 0,
+            }}
+            onIr={irDesdeHub}
+            onClasico={() => { setLayout("clasico"); setVista("inicio"); }}
+            onSalir={cerrarSesion}
+          />
+        )}
 
         {credsListas && vista === "compras" && (
           <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
@@ -8764,7 +8804,7 @@ export default function App() {
               </>
             )}
             <div className="aq-confirm-acts">
-              <button className="aq-btn" onClick={() => { setConfirma(null); setVista("inicio"); }}>Volver al inicio</button>
+              <button className="aq-btn" onClick={() => { setConfirma(null); setVista(esOrbital ? "hub" : "inicio"); }}>Volver al inicio</button>
               <button className="aq-btn-sec" onClick={() => { setConfirma(null); setVista("nuevo"); }}>Otro pedido</button>
             </div>
           </section>
