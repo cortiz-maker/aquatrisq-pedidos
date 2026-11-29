@@ -1141,7 +1141,7 @@ export default function App() {
   const [resultado, setResultado] = useState(null); // { ok, guia, sync, msg }
 
   // Navegación entre vistas: inicio (dashboard) | nuevo | mantenedor | confirmacion
-  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup"];
+  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras"];
   const [vista, setVista] = useState(() => {
     try {
       const guardada = sessionStorage.getItem("aq_vista");
@@ -2940,11 +2940,20 @@ export default function App() {
     supabase.auth.getSession().then(({ data }) => {
       if (!activo) return;
       setSession(data.session);
-      cargarPerfil(data.session, true).finally(() => activo && setAuthReady(true));
+      // Sesión ya guardada (recarga de página, volver a la app): se mantiene la vista donde estabas.
+      cargarPerfil(data.session, false).finally(() => activo && setAuthReady(true));
     });
+    // Supabase vuelve a emitir SIGNED_IN al recuperar el foco de la pestaña (al volver de otra app):
+    // solo es un login nuevo si antes no había sesión o cambió el usuario. Así no se pierde la pantalla.
+    let usuarioPrevio = null;
+    supabase.auth.getSession().then(({ data }) => { usuarioPrevio = data.session?.user?.id || null; });
     const { data: sub } = supabase.auth.onAuthStateChange((evento, sess) => {
-      setSession(sess);
-      cargarPerfil(sess, evento === "SIGNED_IN");
+      const uid = sess?.user?.id || null;
+      const esNuevo = evento === "SIGNED_IN" && uid !== usuarioPrevio;
+      usuarioPrevio = uid;
+      setSession((prev) => (prev?.user?.id === uid && prev?.access_token === sess?.access_token ? prev : sess));
+      if (evento === "TOKEN_REFRESHED" || (evento === "SIGNED_IN" && !esNuevo)) return; // mismo usuario: nada que recargar
+      cargarPerfil(sess, esNuevo);
     });
     return () => { activo = false; sub.subscription.unsubscribe(); };
   }, [credsListas]);
@@ -2991,6 +3000,46 @@ export default function App() {
     if (!VISTAS_PERSISTIBLES.includes(vista)) return;
     try { sessionStorage.setItem("aq_vista", vista); } catch { /* noop */ }
   }, [vista]);
+
+  // ── Borrador del pedido en curso ──────────────────────────
+  // Si el navegador recarga la página al cambiar de app (iPhone lo hace seguido), el pedido
+  // que se estaba tomando se recupera: cliente, domicilio, productos, chofer, fechas, etc.
+  const BORRADOR_KEY = "aq_borrador_pedido";
+  const borradorRestaurado = useRef(false);
+  useEffect(() => {
+    if (!borradorRestaurado.current) return;
+    try {
+      if (!cliente && items.length === 0) { localStorage.removeItem(BORRADOR_KEY); return; }
+      localStorage.setItem(BORRADOR_KEY, JSON.stringify({
+        ts: Date.now(), clienteId: cliente?.id || null, domicilioId, items, descuentos, tipoDocumento, documentoInmediato,
+        tipoPago, rutFactura, marca, fechaMin, fechaMax, observacion, creadoPor, nroDte, esFine, esFineMini, consumePlan,
+      }));
+    } catch { /* sin almacenamiento */ }
+  }, [cliente, domicilioId, items, descuentos, tipoDocumento, documentoInmediato, tipoPago, rutFactura, marca, fechaMin, fechaMax, observacion, creadoPor, nroDte, esFine, esFineMini, consumePlan]);
+  useEffect(() => {
+    if (borradorRestaurado.current || !session || !rol || clientes.length === 0) return;
+    borradorRestaurado.current = true;
+    let b = null;
+    try { b = JSON.parse(localStorage.getItem(BORRADOR_KEY) || "null"); } catch { b = null; }
+    if (!b || Date.now() - (b.ts || 0) > 12 * 3600000) { try { localStorage.removeItem(BORRADOR_KEY); } catch { /* noop */ } return; }
+    (async () => {
+      const c = b.clienteId ? clientes.find((x) => x.id === b.clienteId) : null;
+      if (c) await elegirCliente(c, b.domicilioId);
+      if (Array.isArray(b.items)) setItems(b.items);
+      if (Array.isArray(b.descuentos)) setDescuentos(b.descuentos);
+      if (b.tipoDocumento) setTipoDocumento(b.tipoDocumento);
+      setDocumentoInmediato(!!b.documentoInmediato);
+      if (b.tipoPago) setTipoPago(b.tipoPago);
+      if (b.rutFactura != null) setRutFactura(b.rutFactura);
+      if (b.marca) setMarca(b.marca);
+      if (b.fechaMin) setFechaMin(b.fechaMin);
+      if (b.fechaMax) setFechaMax(b.fechaMax);
+      if (b.observacion != null) setObservacion(b.observacion);
+      if (b.creadoPor != null) setCreadoPor(b.creadoPor);
+      if (b.nroDte != null) setNroDte(b.nroDte);
+      setEsFine(!!b.esFine); setEsFineMini(!!b.esFineMini); setConsumePlan(!!b.consumePlan);
+    })();
+  }, [session, rol, clientes]);
 
   // Mantener emailNuevo sincronizado con el cliente elegido
   useEffect(() => {
