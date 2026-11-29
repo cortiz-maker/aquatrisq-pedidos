@@ -3,7 +3,7 @@
 // girando lento (se detiene al tocar o si el teléfono pide menos animación). Debajo,
 // "Lo de hoy" con los avisos y el resto de las secciones. El diseño clásico sigue
 // disponible con un toque ("Diseño clásico").
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const ORBITA = [
   { v: "nuevo", l: "Nuevo pedido", ic: "plus", c: "#185FA5" },
@@ -38,7 +38,19 @@ function Icono({ n }) {
 
 export default function InicioOrbital({ nombre, avisos, onIr, onClasico, onSalir }) {
   const [pausa, setPausa] = useState(false);
+  const [rayo, setRayo] = useState(null);      // { d, x, y, len, color, key }
+  const [activo, setActivo] = useState(null);  // vista elegida (para el efecto de llenado)
+  const [ondas, setOndas] = useState([]);      // ondas al tocar el logo
+  const giroRef = useRef(null);
+  const rayoRef = useRef(null);
+  // Las gotas usan SMIL (funciona en Safari): se disparan al montar cada chorro.
+  useEffect(() => {
+    const svg = rayoRef.current; if (!svg) return;
+    svg.querySelectorAll("[data-gota]").forEach((a) => { try { a.beginElementAt(Number(a.dataset.gota) || 0); } catch { /* noop */ } });
+  }, [rayo]);
   const n = ORBITA.length;
+  const reducido = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
   const hoy = [
     avisos.facturas > 0 && { v: "facturas", t: "Facturas por emitir", n: avisos.facturas, c: "rojo" },
     avisos.boletas > 0 && { v: "boletas", t: "Boletas por emitir", n: avisos.boletas, c: "rojo" },
@@ -46,6 +58,41 @@ export default function InicioOrbital({ nombre, avisos, onIr, onClasico, onSalir
     avisos.bidones > 0 && { v: "bidones", t: "Bidones por retirar", n: avisos.bidones, c: "ambar" },
   ].filter(Boolean);
   const saludo = (() => { const h = new Date().getHours(); return h < 12 ? "Buenos días" : h < 20 ? "Buenas tardes" : "Buenas noches"; })();
+
+  // Ángulo actual del giro (para que el chorro llegue donde está el botón en ese instante).
+  function anguloGiro() {
+    const el = giroRef.current; if (!el) return 0;
+    const t = getComputedStyle(el).transform;
+    if (!t || t === "none") return 0;
+    const m = t.match(/matrix\(([^)]+)\)/); if (!m) return 0;
+    const [a, b] = m[1].split(",").map(Number);
+    return Math.atan2(b, a);
+  }
+
+  // Chorro de agua desde el logo hasta la función; al llegar, la burbuja se llena y se abre.
+  function elegir(o, i) {
+    if (activo) return;
+    if (reducido) { onIr(o.v); return; }
+    setPausa(true);
+    const ang = (i / n) * 2 * Math.PI - Math.PI / 2 + anguloGiro();
+    const x = 50 + 41 * Math.cos(ang), y = 50 + 41 * Math.sin(ang);
+    const sx = 50 + 15 * Math.cos(ang), sy = 50 + 15 * Math.sin(ang); // borde del logo
+    const mx = (sx + x) / 2, my = (sy + y) / 2;
+    const px = -(y - sy), py = x - sx; const pl = Math.hypot(px, py) || 1;
+    const curva = 7 * (i % 2 ? 1 : -1);
+    const cx = mx + (px / pl) * curva, cy = my + (py / pl) * curva;
+    const d = `M${sx.toFixed(2)} ${sy.toFixed(2)} Q${cx.toFixed(2)} ${cy.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)}`;
+    setRayo({ d, x, y, color: o.c, key: Date.now() });
+    setActivo(o.v);
+    setTimeout(() => onIr(o.v), 820);
+  }
+
+  function tocarLogo(e) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const id = Date.now();
+    setOndas((w) => [...w, { id, x: e.clientX - r.left, y: e.clientY - r.top }]);
+    setTimeout(() => setOndas((w) => w.filter((o) => o.id !== id)), 1200);
+  }
 
   return (
     <section className="or-wrap">
@@ -58,36 +105,80 @@ export default function InicioOrbital({ nombre, avisos, onIr, onClasico, onSalir
         </div>
       </div>
 
-      <div className="or-orbita" onPointerDown={() => setPausa(true)} onPointerLeave={() => setPausa(false)}>
+      <div className="or-orbita" onPointerDown={() => setPausa(true)} onPointerLeave={() => !activo && setPausa(false)}>
+        <div className="or-halo" />
         <div className="or-aro" />
-        <div className={"or-giro" + (pausa ? " pausa" : "")}>
+        <div className="or-aro or-aro2" />
+
+        <div ref={giroRef} className={"or-giro" + (pausa ? " pausa" : "")}>
           {ORBITA.map((o, i) => {
             const ang = (i / n) * 2 * Math.PI - Math.PI / 2;
             const b = o.badge ? avisos[o.badge] : 0;
             return (
-              <button key={o.v} className="or-item" style={{ left: `${50 + 41 * Math.cos(ang)}%`, top: `${50 + 41 * Math.sin(ang)}%` }}
-                onClick={() => onIr(o.v)} aria-label={o.l + (b ? `, ${b} pendientes` : "")}>
-                <span className="or-burbuja" style={{ color: o.c }}><Icono n={o.ic} />{b > 0 && <span className="or-badge">{b}</span>}</span>
+              <button key={o.v} className={"or-item" + (activo === o.v ? " elegido" : activo ? " apagado" : "")}
+                style={{ left: `${50 + 41 * Math.cos(ang)}%`, top: `${50 + 41 * Math.sin(ang)}%`, "--c": o.c }}
+                onClick={() => elegir(o, i)} aria-label={o.l + (b ? `, ${b} pendientes` : "")}>
+                <span className="or-burbuja">
+                  <span className="or-mascara"><span className="or-llenado" /></span>
+                  <span className="or-ico"><Icono n={o.ic} /></span>
+                  {b > 0 && <span className="or-badge">{b}</span>}
+                </span>
                 <span className="or-txt">{o.l}</span>
               </button>
             );
           })}
         </div>
-        <div className="or-centro" aria-hidden="true">
-          <svg viewBox="0 0 140 140" className="or-agua">
-            <path fill="#B5D4F4">
-              <animate attributeName="d" dur="5s" repeatCount="indefinite"
-                values="M0 92 Q35 80 70 92 T140 92 V140 H0Z;M0 92 Q35 104 70 92 T140 92 V140 H0Z;M0 92 Q35 80 70 92 T140 92 V140 H0Z" />
-            </path>
-            <path fill="#85B7EB">
-              <animate attributeName="d" dur="3.6s" repeatCount="indefinite"
-                values="M0 100 Q35 110 70 100 T140 100 V140 H0Z;M0 100 Q35 90 70 100 T140 100 V140 H0Z;M0 100 Q35 110 70 100 T140 100 V140 H0Z" />
-            </path>
-            <circle r="2.6" fill="#fff"><animate attributeName="cy" values="138;96" dur="3.2s" repeatCount="indefinite" /><animate attributeName="cx" values="44;48;42" dur="3.2s" repeatCount="indefinite" /></circle>
-            <circle r="2" fill="#fff"><animate attributeName="cy" values="140;100" dur="2.6s" begin="1.1s" repeatCount="indefinite" /><animate attributeName="cx" values="96;92;98" dur="2.6s" repeatCount="indefinite" /></circle>
+
+        {rayo && (
+          <svg key={rayo.key} ref={rayoRef} className="or-rayo" viewBox="0 0 100 100" aria-hidden="true">
+            <defs>
+              <linearGradient id="or-grad" gradientUnits="userSpaceOnUse" x1="50" y1="50" x2={rayo.x} y2={rayo.y}>
+                <stop offset="0" stopColor="#e6f4ff" />
+                <stop offset="0.5" stopColor="#5fb2f5" />
+                <stop offset="1" stopColor="#185FA5" />
+              </linearGradient>
+              <filter id="or-brillo" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="1.2" result="b" />
+                <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
+            </defs>
+            <path d={rayo.d} className="or-chorro-ancho" pathLength="100" />
+            <path d={rayo.d} className="or-chorro" pathLength="100" stroke="url(#or-grad)" filter="url(#or-brillo)" />
+            <path d={rayo.d} className="or-chorro-luz" pathLength="100" />
+            {[0, 1, 2, 3, 4].map((k) => (
+              <circle key={k} r={0.95 - k * 0.12} fill="#e6f4ff" opacity="0">
+                <animateMotion data-gota={k * 0.07} begin="indefinite" dur="0.5s" fill="freeze" path={rayo.d} />
+                <animate data-gota={k * 0.07} attributeName="opacity" values="1;1;0.15" dur="0.5s" begin="indefinite" fill="freeze" />
+              </circle>
+            ))}
+            <circle cx={rayo.x} cy={rayo.y} r="6" className="or-salpica" />
+            <circle cx={rayo.x} cy={rayo.y} r="6" className="or-salpica s2" />
           </svg>
+        )}
+
+        <button className={"or-centro" + (activo ? " lanza" : "")} onClick={tocarLogo} aria-label="Aquatrisq">
+          <span className="or-orbe" />
           <img src="/logo-aquatrisq.png" alt="" className="or-logo" />
-        </div>
+          <svg viewBox="0 0 140 140" className="or-agua" aria-hidden="true">
+            <defs>
+              <linearGradient id="or-ag1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#7cc0f7" stopOpacity=".55" /><stop offset="1" stopColor="#185FA5" stopOpacity=".75" /></linearGradient>
+              <linearGradient id="or-ag2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#bfe2ff" stopOpacity=".5" /><stop offset="1" stopColor="#378ADD" stopOpacity=".6" /></linearGradient>
+            </defs>
+            <path fill="url(#or-ag2)">
+              <animate attributeName="d" dur="5s" repeatCount="indefinite"
+                values="M0 102 Q35 90 70 102 T140 102 V140 H0Z;M0 102 Q35 114 70 102 T140 102 V140 H0Z;M0 102 Q35 90 70 102 T140 102 V140 H0Z" />
+            </path>
+            <path fill="url(#or-ag1)">
+              <animate attributeName="d" dur="3.6s" repeatCount="indefinite"
+                values="M0 112 Q35 122 70 112 T140 112 V140 H0Z;M0 112 Q35 102 70 112 T140 112 V140 H0Z;M0 112 Q35 122 70 112 T140 112 V140 H0Z" />
+            </path>
+            <circle r="2.4" fill="#fff" opacity=".85"><animate attributeName="cy" values="138;98" dur="3.2s" repeatCount="indefinite" /><animate attributeName="cx" values="40;44;38" dur="3.2s" repeatCount="indefinite" /></circle>
+            <circle r="1.8" fill="#fff" opacity=".8"><animate attributeName="cy" values="140;102" dur="2.6s" begin="1.1s" repeatCount="indefinite" /><animate attributeName="cx" values="100;96;102" dur="2.6s" repeatCount="indefinite" /></circle>
+            <circle r="1.4" fill="#fff" opacity=".7"><animate attributeName="cy" values="139;104" dur="2.2s" begin=".5s" repeatCount="indefinite" /><animate attributeName="cx" values="72;75;70" dur="2.2s" repeatCount="indefinite" /></circle>
+          </svg>
+          <span className="or-reflejo" />
+          {ondas.map((o) => <span key={o.id} className="or-onda" style={{ left: o.x, top: o.y }} />)}
+        </button>
       </div>
 
       {hoy.length > 0 && (
@@ -139,28 +230,62 @@ export function BarraCompacta({ titulo, onInicio }) {
 }
 
 const css = `
-.or-wrap { max-width:460px; margin:0 auto; padding:4px 4px 90px; }
-.or-top { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:4px 2px 6px; color:#1f2d6b; font-size:17px; }
+.or-wrap { max-width:460px; margin:0 auto; padding:4px 4px 96px; }
+.or-top { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:4px 2px 2px; color:#1f2d6b; font-size:17px; }
 .or-hola { color:#6b7a90; font-weight:400; }
 .or-top-btns { display:flex; gap:6px; }
-.or-top-btns button { background:#fff; border:1px solid #dbe6f3; color:#1f2d6b; border-radius:16px; padding:5px 10px; font:inherit; font-size:12px; cursor:pointer; }
-.or-orbita { position:relative; width:min(92vw, 400px); aspect-ratio:1; margin:0 auto; touch-action:manipulation; }
-.or-aro { position:absolute; inset:9%; border-radius:50%; border:1.5px dashed #b5d4f4; }
-.or-giro { position:absolute; inset:0; animation:or-gira 110s linear infinite; }
+.or-top-btns button { background:rgba(255,255,255,.8); border:1px solid #dbe6f3; color:#1f2d6b; border-radius:16px; padding:5px 10px; font:inherit; font-size:12px; cursor:pointer; }
+.or-orbita { position:relative; width:min(94vw, 410px); aspect-ratio:1; margin:0 auto; touch-action:manipulation; }
+.or-halo { position:absolute; inset:-4%; border-radius:50%; background:radial-gradient(circle at 50% 50%, rgba(95,178,245,.28) 0%, rgba(95,178,245,.10) 38%, rgba(255,255,255,0) 66%); animation:or-respira 6s ease-in-out infinite; }
+.or-aro { position:absolute; inset:9%; border-radius:50%; border:1.5px dashed rgba(55,138,221,.45); animation:or-gira 160s linear infinite reverse; }
+.or-aro2 { inset:21%; border:1px solid rgba(55,138,221,.18); animation:none; box-shadow:0 0 30px rgba(95,178,245,.25) inset; }
+.or-giro { position:absolute; inset:0; animation:or-gira 110s linear infinite; z-index:2; }
 .or-giro.pausa, .or-giro.pausa .or-item > span { animation-play-state:paused; }
-.or-item { position:absolute; transform:translate(-50%,-50%); background:none; border:none; padding:0; font:inherit; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; width:76px; }
+.or-item { position:absolute; transform:translate(-50%,-50%); background:none; border:none; padding:0; font:inherit; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:5px; width:78px; transition:opacity .3s; -webkit-tap-highlight-color:transparent; }
 .or-item > span { animation:or-contra 110s linear infinite; }
-.or-burbuja { position:relative; width:52px; height:52px; border-radius:50%; background:#fff; border:1px solid #dbe6f3; display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(24,95,165,.10); }
-.or-badge { position:absolute; top:-4px; right:-6px; background:#E24B4A; color:#fff; font-size:11px; font-weight:600; border-radius:10px; padding:0 5px; line-height:18px; min-width:18px; }
-.or-txt { font-size:12px; color:#1f2d6b; font-weight:600; white-space:nowrap; }
-.or-centro { position:absolute; left:50%; top:50%; width:40%; aspect-ratio:1; transform:translate(-50%,-50%); border-radius:50%; overflow:hidden; background:#eef6ff; border:2px solid #185FA5; }
-.or-agua { position:absolute; inset:0; width:100%; height:100%; }
-.or-logo { position:absolute; left:50%; top:44%; width:62%; transform:translate(-50%,-50%); animation:or-flota 4s ease-in-out infinite; border-radius:16px; }
+.or-burbuja { position:relative; width:54px; height:54px; border-radius:50%; display:flex; align-items:center; justify-content:center; color:var(--c);
+  background:radial-gradient(circle at 32% 28%, #ffffff 0%, #f4f9ff 45%, #dcebfa 100%);
+  box-shadow:0 8px 18px rgba(24,95,165,.18), 0 2px 4px rgba(24,95,165,.10), inset 0 -4px 8px rgba(24,95,165,.10), inset 0 2px 3px rgba(255,255,255,.9);
+  transition:transform .25s cubic-bezier(.3,1.6,.5,1); }
+.or-item:active .or-burbuja { transform:scale(.92); }
+.or-ico { position:relative; z-index:2; display:flex; transition:color .3s; }
+.or-mascara { position:absolute; inset:0; border-radius:50%; overflow:hidden; z-index:1; }
+.or-llenado { position:absolute; left:-20%; right:-20%; bottom:-120%; height:120%; background:linear-gradient(180deg, #7cc0f7, #185FA5); border-radius:42%; z-index:1; }
+.or-item.elegido .or-llenado { animation:or-llena .55s .38s cubic-bezier(.4,0,.2,1) forwards; }
+.or-item.elegido .or-ico { color:#fff; transition-delay:.6s; }
+.or-item.elegido .or-burbuja { transform:scale(1.18); box-shadow:0 0 0 6px rgba(95,178,245,.25), 0 10px 26px rgba(24,95,165,.35); }
+.or-item.apagado { opacity:.35; }
+.or-badge { position:absolute; top:-5px; right:-7px; z-index:3; background:linear-gradient(180deg,#f06362,#d63b3a); color:#fff; font-size:11px; font-weight:700; border-radius:10px; padding:0 5px; line-height:18px; min-width:18px; box-shadow:0 2px 6px rgba(214,59,58,.4); }
+.or-txt { font-size:12px; color:#1f2d6b; font-weight:700; white-space:nowrap; text-shadow:0 1px 0 #fff; }
+.or-centro { position:absolute; left:50%; top:50%; width:42%; aspect-ratio:1; transform:translate(-50%,-50%); border-radius:50%; overflow:hidden; border:none; padding:0; cursor:pointer; z-index:1;
+  background:radial-gradient(circle at 50% 45%, #ffffff 0%, #eef6ff 60%, #d7e9fb 100%);
+  box-shadow:0 18px 40px rgba(24,95,165,.28), 0 0 0 3px rgba(255,255,255,.9), 0 0 0 5px rgba(55,138,221,.55), inset 0 -10px 24px rgba(24,95,165,.18);
+  animation:or-flota 5s ease-in-out infinite; -webkit-tap-highlight-color:transparent; }
+.or-centro.lanza { animation:or-late .5s ease-out; }
+.or-logo { position:absolute; left:50%; top:50%; width:74%; aspect-ratio:1; object-fit:contain; transform:translate(-50%,-50%); border-radius:50%; z-index:1; }
+.or-agua { position:absolute; inset:0; width:100%; height:100%; z-index:2; pointer-events:none; }
+.or-reflejo { position:absolute; left:14%; top:8%; width:44%; height:26%; border-radius:50%; z-index:3; pointer-events:none;
+  background:radial-gradient(ellipse at 50% 40%, rgba(255,255,255,.85), rgba(255,255,255,0) 70%); transform:rotate(-20deg); }
+.or-onda { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%; border:2px solid rgba(255,255,255,.9); z-index:4; pointer-events:none; animation:or-onda 1.1s ease-out forwards; }
+.or-rayo { position:absolute; inset:0; width:100%; height:100%; z-index:3; pointer-events:none; overflow:visible; }
+.or-chorro-ancho { fill:none; stroke:rgba(95,178,245,.25); stroke-width:4.2; stroke-linecap:round; stroke-dasharray:100; stroke-dashoffset:100; animation:or-traza .42s cubic-bezier(.5,0,.3,1) forwards, or-seca .5s .55s ease-in forwards; }
+.or-chorro { fill:none; stroke-width:2.1; stroke-linecap:round; stroke-dasharray:100; stroke-dashoffset:100; animation:or-traza .42s cubic-bezier(.5,0,.3,1) forwards, or-seca .5s .55s ease-in forwards; }
+.or-chorro-luz { fill:none; stroke:rgba(255,255,255,.9); stroke-width:.6; stroke-linecap:round; stroke-dasharray:6 94; stroke-dashoffset:100; animation:or-luz .7s .05s linear forwards; }
+.or-salpica { fill:none; stroke:rgba(55,138,221,.6); stroke-width:.8; transform-box:fill-box; transform-origin:center; transform:scale(.3); opacity:0; animation:or-salpica .6s .38s ease-out forwards; }
+.or-salpica.s2 { animation-delay:.5s; stroke:rgba(95,178,245,.45); }
 @keyframes or-gira { to { transform:rotate(360deg); } }
 @keyframes or-contra { to { transform:rotate(-360deg); } }
-@keyframes or-flota { 0%,100% { transform:translate(-50%,-50%); } 50% { transform:translate(-50%,-54%); } }
-@media (prefers-reduced-motion: reduce) { .or-giro, .or-item > span, .or-logo { animation:none; } }
-.or-card { background:#fff; border:1px solid #e3ecf7; border-radius:16px; padding:10px 12px; margin-top:12px; }
+@keyframes or-flota { 0%,100% { transform:translate(-50%,-50%); } 50% { transform:translate(-50%,-52.5%); } }
+@keyframes or-late { 0% { transform:translate(-50%,-50%) scale(1); } 35% { transform:translate(-50%,-50%) scale(.94); } 100% { transform:translate(-50%,-50%) scale(1); } }
+@keyframes or-respira { 0%,100% { transform:scale(1); opacity:.9; } 50% { transform:scale(1.04); opacity:1; } }
+@keyframes or-traza { to { stroke-dashoffset:0; } }
+@keyframes or-seca { to { opacity:0; } }
+@keyframes or-luz { to { stroke-dashoffset:-6; } }
+@keyframes or-salpica { 0% { opacity:1; transform:scale(.3); } 100% { opacity:0; transform:scale(1.6); } }
+@keyframes or-llena { to { bottom:-10%; } }
+@keyframes or-onda { to { width:140px; height:140px; margin:-70px 0 0 -70px; opacity:0; } }
+@media (prefers-reduced-motion: reduce) { .or-giro, .or-item > span, .or-centro, .or-halo, .or-aro { animation:none; } }
+.or-card { background:rgba(255,255,255,.92); border:1px solid #e3ecf7; border-radius:18px; padding:10px 12px; margin-top:12px; box-shadow:0 6px 18px rgba(24,95,165,.06); }
 .or-card-tit { font-size:12px; color:#6b7a90; text-transform:uppercase; letter-spacing:.06em; margin-bottom:4px; }
 .or-fila { width:100%; display:flex; justify-content:space-between; align-items:center; padding:10px 2px; background:none; border:none; border-bottom:1px solid #f0f3f8; font:inherit; font-size:14px; color:#1c2a3a; cursor:pointer; text-align:left; }
 .or-fila:last-child { border-bottom:none; }
@@ -168,7 +293,7 @@ const css = `
 .or-pill.rojo { background:#fcebeb; color:#a32d2d; }
 .or-pill.ambar { background:#faeeda; color:#854f0b; }
 .or-mas { display:flex; flex-wrap:wrap; gap:8px; }
-.or-mas button { background:#f3f8fe; border:1px solid #dbe6f3; color:#1f2d6b; border-radius:18px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; display:flex; align-items:center; }
+.or-mas button { background:linear-gradient(180deg,#fafdff,#eef5fd); border:1px solid #dbe6f3; color:#1f2d6b; border-radius:18px; padding:7px 12px; font:inherit; font-size:13px; cursor:pointer; display:flex; align-items:center; }
 `;
 const cssFab = `
 .or-fab { position:fixed; left:18px; bottom:calc(18px + env(safe-area-inset-bottom)); width:58px; height:58px; border-radius:50%; border:none; background:#0F6E56; color:#fff; display:flex; align-items:center; justify-content:center; cursor:pointer; z-index:60; box-shadow:0 6px 18px rgba(15,110,86,.35); }
