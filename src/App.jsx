@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
 import Compras from "./Compras.jsx";
+import Asistente, { asistenteHabilitado } from "./Asistente.jsx";
 
 // ── Valores de enums (tal cual están en Postgres) ────────────
 const TIPOS_PAGO = ["Efectivo", "Transferencia / Medio Digital", "Tarjeta", "Plan PrePago", "Por Cobrar", "Pedido Pagado"];
@@ -7502,6 +7503,8 @@ export default function App() {
 
         {/* ===================== BIDONES PENDIENTES DE RETIRO (admin/operador) ===================== */}
         {/* ===================== PEDIDOS SUMUP ===================== */}
+        {credsListas && session && asistenteHabilitado(rol) && <Asistente />}
+
         {credsListas && vista === "compras" && (
           <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
         )}
