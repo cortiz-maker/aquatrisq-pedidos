@@ -3016,6 +3016,27 @@ export default function App() {
   const TITULOS_VISTA = { inicio: "Panel", nuevo: "Nuevo pedido", pedidos: "Pedidos", carga: "Carga de rutas", mantenedor: "Mantenedores",
     cobranzas: "Cobranzas", compras: "Compras", deudasprov: "Pagos proveedor", cotizaciones: "Cotizaciones", facturas: "Facturas",
     boletas: "Boletas", sumup: "SumUp", bidones: "Bidones", confirmacion: "Pedido ingresado" };
+  // Meta del mes para el nivel de agua del logo (mismo cálculo que "Meta del año": mejor mes anterior).
+  const [metaHub, setMetaHub] = useState(null);
+  useEffect(() => {
+    if (!esOrbital || vista !== "hub" || !session) return;
+    let vivo = true;
+    (async () => {
+      try {
+        const ahora = new Date();
+        const ini = new Date(ahora.getFullYear(), ahora.getMonth() - 5, 1).toISOString();
+        const { data } = await traerTodo(() => supabase.from("pedidos").select("created_at, monto_total").gte("created_at", ini).order("id", { ascending: true }));
+        const meses = {};
+        (data || []).forEach((p) => { const k = (p.created_at || "").slice(0, 7); meses[k] = (meses[k] || 0) + (Number(p.monto_total) || 0); });
+        const kAct = ahora.toISOString().slice(0, 7);
+        const previos = Object.entries(meses).filter(([k]) => k !== kAct);
+        const mejor = previos.reduce((mx, e) => (e[1] > mx[1] ? e : mx), ["", 0]);
+        const lab = mejor[0] ? new Date(mejor[0] + "-15").toLocaleDateString("es-CL", { month: "short" }) : "";
+        if (vivo) setMetaHub({ actual: meses[kAct] || 0, meta: mejor[1], label: lab.charAt(0).toUpperCase() + lab.slice(1).replace(".", "") });
+      } catch { /* sin meta: el agua queda a media altura */ }
+    })();
+    return () => { vivo = false; };
+  }, [esOrbital, vista, session]);
   function irDesdeHub(v) {
     if (v === "cobranzas") { abrirCobranzas(); return; }
     if (v === "cotizaciones") setCotizEdit(null);
@@ -7539,6 +7560,7 @@ export default function App() {
               sumup: sumupPorValidar.length,
               bidones: bidonesPend ? bidonesPend.filter((b) => !b.bidones_retirados_en).reduce((s, b) => s + b.cantidad, 0) : 0,
             }}
+            meta={metaHub}
             onIr={irDesdeHub}
             onClasico={() => { setLayout("clasico"); setVista("inicio"); }}
             onSalir={cerrarSesion}
