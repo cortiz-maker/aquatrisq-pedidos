@@ -3035,6 +3035,8 @@ export default function App() {
         if (vivo) setMetaHub({ actual: meses[kAct] || 0, meta: mejor[1], label: lab.charAt(0).toUpperCase() + lab.slice(1).replace(".", "") });
       } catch { /* sin meta: el agua queda a media altura */ }
     })();
+    // Cobranzas se enciende en la órbita cuando hay deudas: se carga una vez por sesión.
+    if (cobranzas === null && !cargandoCob) cargarCobranzas();
     return () => { vivo = false; };
   }, [esOrbital, vista, session]);
   function irDesdeHub(v) {
@@ -7558,6 +7560,7 @@ export default function App() {
               facturas: factPendGuias.size,
               boletas: boletasPendLista.length,
               sumup: sumupPorValidar.length,
+              cobranzas: cobResumen.pendCount,
               bidones: bidonesPend ? bidonesPend.filter((b) => !b.bidones_retirados_en).reduce((s, b) => s + b.cantidad, 0) : 0,
             }}
             meta={metaHub}

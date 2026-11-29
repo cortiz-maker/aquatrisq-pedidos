@@ -5,11 +5,10 @@
 import { useEffect, useRef, useState } from "react";
 
 const ORBITA = [
-  { v: "nuevo", l: "Nuevo pedido", ic: "plus", c: "#185FA5", g: ["#41a8ff", "#0a5fe0"], t: ["#25d0e0", "#0089c7"] },
   { v: "carga", l: "Rutas", ic: "truck", c: "#0F6E56", g: ["#2fe3b4", "#0a9a78"], t: ["#3ee0c6", "#0aa192"] },
   { v: "pedidos", l: "Pedidos", ic: "list", c: "#185FA5", g: ["#7c95ff", "#3d4fe0"], t: ["#3fb6ff", "#1468d8"] },
   { v: "bidones", l: "Bidones", ic: "bottle", c: "#0F6E56", badge: "bidones", g: ["#3fd8f7", "#0a8fd6"], t: ["#40e6f0", "#08a8c9"] },
-  { v: "cobranzas", l: "Cobranzas", ic: "cash", c: "#854F0B", g: ["#ffc94d", "#f28a00"], t: ["#ffb35c", "#ff6f3c"] },
+  { v: "cobranzas", l: "Cobranzas", ic: "cash", badge: "cobranzas", c: "#854F0B", g: ["#ffc94d", "#f28a00"], t: ["#ffb35c", "#ff6f3c"] },
   { v: "facturas", l: "Facturas", ic: "doc", c: "#854F0B", badge: "facturas", g: ["#ff8f6e", "#e6422a"], t: ["#ff8a8a", "#e8436a"] },
   { v: "boletas", l: "Boletas", ic: "receipt", c: "#993556", badge: "boletas", g: ["#fb7185", "#e11d48"], t: ["#ff9db0", "#f0507a"] },
   { v: "sumup", l: "SumUp", ic: "card", c: "#3B6D11", badge: "sumup", g: ["#a3e635", "#4d9a0f"], t: ["#7cf0b0", "#14b88a"] },
