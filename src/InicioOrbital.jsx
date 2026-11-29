@@ -6,14 +6,14 @@
 import { useEffect, useRef, useState } from "react";
 
 const ORBITA = [
-  { v: "nuevo", l: "Nuevo pedido", ic: "plus", c: "#185FA5" },
-  { v: "carga", l: "Rutas", ic: "truck", c: "#0F6E56" },
-  { v: "pedidos", l: "Pedidos", ic: "list", c: "#185FA5" },
-  { v: "cobranzas", l: "Cobranzas", ic: "cash", c: "#854F0B" },
-  { v: "facturas", l: "Facturas", ic: "doc", c: "#854F0B", badge: "facturas" },
-  { v: "bidones", l: "Bidones", ic: "bottle", c: "#0F6E56", badge: "bidones" },
-  { v: "compras", l: "Compras", ic: "cart", c: "#534AB7" },
-  { v: "inicio", l: "Panel", ic: "chart", c: "#185FA5" },
+  { v: "nuevo", l: "Nuevo pedido", ic: "plus", c: "#185FA5", g: ["#41a8ff", "#0a5fe0"], t: ["#25d0e0", "#0089c7"] },
+  { v: "carga", l: "Rutas", ic: "truck", c: "#0F6E56", g: ["#2fe3b4", "#0a9a78"], t: ["#3ee0c6", "#0aa192"] },
+  { v: "pedidos", l: "Pedidos", ic: "list", c: "#185FA5", g: ["#7c95ff", "#3d4fe0"], t: ["#3fb6ff", "#1468d8"] },
+  { v: "cobranzas", l: "Cobranzas", ic: "cash", c: "#854F0B", g: ["#ffc94d", "#f28a00"], t: ["#ffb35c", "#ff6f3c"] },
+  { v: "facturas", l: "Facturas", ic: "doc", c: "#854F0B", badge: "facturas", g: ["#ff8f6e", "#e6422a"], t: ["#ff8a8a", "#e8436a"] },
+  { v: "bidones", l: "Bidones", ic: "bottle", c: "#0F6E56", badge: "bidones", g: ["#3fd8f7", "#0a8fd6"], t: ["#40e6f0", "#08a8c9"] },
+  { v: "compras", l: "Compras", ic: "cart", c: "#534AB7", g: ["#b583ff", "#7040e6"], t: ["#5ad1ff", "#2a8ce8"] },
+  { v: "inicio", l: "Panel", ic: "chart", c: "#185FA5", g: ["#55c8ff", "#1a6ce0"], t: ["#2fe0d0", "#0798b8"] },
 ];
 const MAS = [
   { v: "mantenedor", l: "Mantenedores" },
@@ -49,6 +49,10 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
   const mov = useRef({ rot: 0, vel: 0, auto: (2 * Math.PI) / 110, arrastre: null, movido: false, t0: 0, quieto: false });
   const R = 41;
   const [listo, setListo] = useState(false);
+  // Paleta elegida (se guarda en el equipo): océano (colores vivos por función), turquesa o vidrio.
+  const TEMAS = ["oceano", "turquesa", "vidrio"];
+  const [tema, setTema] = useState(() => { try { return localStorage.getItem("aq_tema") || "oceano"; } catch { return "oceano"; } });
+  useEffect(() => { try { localStorage.setItem("aq_tema", tema); } catch { /* noop */ } }, [tema]);
   useEffect(() => { const t = setTimeout(() => setListo(true), 1700); return () => clearTimeout(t); }, []);
   // Las gotas usan SMIL (funciona en Safari): se disparan al montar cada chorro.
   useEffect(() => {
@@ -164,17 +168,19 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
   }
 
   return (
-    <section className="or-wrap">
+    <section className={"or-wrap tema-" + tema}>
       <style>{css}</style>
       <div className="or-top">
         <div><span className="or-hola">{saludo},</span> <strong>{nombre}</strong></div>
         <div className="or-top-btns">
-          <button onClick={onClasico}>Diseño clásico</button>
+          <button onClick={() => setTema(TEMAS[(TEMAS.indexOf(tema) + 1) % TEMAS.length])} aria-label="Cambiar colores" title="Cambiar colores">🎨</button>
+          <button onClick={onClasico}>Clásico</button>
           <button onClick={onSalir}>Salir</button>
         </div>
       </div>
 
       <div className="or-orbita" ref={orbitaRef} onPointerDown={bajar}>
+        <div className="or-fondo" />
         <div className="or-halo" />
         <div className="or-aro" />
         <div className="or-aro or-aro2" />
@@ -184,7 +190,7 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
             const b = o.badge ? avisos[o.badge] : 0;
             return (
               <button key={o.v} ref={(el) => { itemsRef.current[i] = el; }} className={"or-item" + (listo ? " listo" : "") + (activo === o.v ? " elegido" : activo ? " apagado" : "")}
-                style={{ left: "50%", top: "50%", "--c": o.c }}
+                style={{ left: "50%", top: "50%", "--c": o.c, "--g1": (tema === "turquesa" ? o.t : o.g)[0], "--g2": (tema === "turquesa" ? o.t : o.g)[1] }}
                 onClick={() => elegir(o, i)} aria-label={o.l + (b ? `, ${b} pendientes` : "")}>
                 <span className="or-burbuja">
                   <span className="or-mascara"><span className="or-llenado" /></span>
@@ -374,6 +380,35 @@ const css = `
 .or-nivel { transition:transform 1.8s cubic-bezier(.22,.9,.3,1); }
 .or-meta { display:block; margin:14px auto 0; background:rgba(255,255,255,.9); border:1px solid #cfe2f6; color:#1f2d6b; border-radius:16px; padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; }
 .or-meta.oro { background:linear-gradient(180deg,#fff9e6,#fff1c7); border-color:#f1d58a; color:#7a5300; }
+/* ── Paletas vivas ───────────────────────────────────── */
+.or-fondo { position:absolute; inset:-12% -10%; border-radius:50%; pointer-events:none; filter:blur(6px);
+  background:radial-gradient(circle at 22% 25%, rgba(65,168,255,.30), transparent 42%), radial-gradient(circle at 80% 30%, rgba(47,227,180,.26), transparent 40%),
+             radial-gradient(circle at 25% 80%, rgba(181,131,255,.24), transparent 42%), radial-gradient(circle at 78% 78%, rgba(255,201,77,.24), transparent 40%); }
+.tema-oceano .or-burbuja, .tema-turquesa .or-burbuja { background:linear-gradient(145deg, var(--g1), var(--g2)); color:#fff;
+  box-shadow:0 10px 22px color-mix(in srgb, var(--g2) 45%, transparent), 0 2px 4px rgba(0,0,0,.08), inset 0 2px 5px rgba(255,255,255,.55), inset 0 -6px 10px rgba(0,0,0,.12); }
+.tema-oceano .or-burbuja::after, .tema-turquesa .or-burbuja::after { content:""; position:absolute; left:16%; top:9%; width:46%; height:30%; border-radius:50%; background:radial-gradient(ellipse, rgba(255,255,255,.75), rgba(255,255,255,0) 70%); pointer-events:none; z-index:2; }
+.tema-oceano .or-ico, .tema-turquesa .or-ico { filter:drop-shadow(0 1px 1px rgba(0,0,0,.25)); }
+.tema-oceano .or-llenado, .tema-turquesa .or-llenado { background:linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,.15)); }
+.tema-oceano .or-txt, .tema-turquesa .or-txt { color:#13235e; }
+.tema-oceano .or-aro { border:2px dashed rgba(26,140,255,.55); }
+.tema-oceano .or-halo { background:radial-gradient(circle, rgba(26,160,255,.38) 0%, rgba(26,160,255,.12) 40%, transparent 66%); }
+.tema-oceano .or-centro, .tema-turquesa .or-centro { box-shadow:0 18px 44px rgba(10,95,224,.35), 0 0 0 4px #fff, 0 0 0 8px var(--anillo, #1a8cff), 0 0 34px 8px color-mix(in srgb, var(--anillo, #1a8cff) 40%, transparent), inset 0 -12px 26px rgba(10,95,224,.25); }
+.tema-oceano .or-agua stop:first-child, .tema-turquesa .or-agua stop:first-child { stop-color:#38c6ff; }
+.tema-oceano .or-agua stop:last-child { stop-color:#0a4fd0; }
+/* Turquesa: todo en la gama del agua, con coral para lo urgente */
+.tema-turquesa .or-fondo { background:radial-gradient(circle at 25% 25%, rgba(37,208,224,.32), transparent 45%), radial-gradient(circle at 78% 75%, rgba(8,168,201,.28), transparent 45%), radial-gradient(circle at 80% 20%, rgba(255,138,138,.18), transparent 40%); }
+.tema-turquesa .or-aro { border:2px dashed rgba(8,180,200,.6); }
+.tema-turquesa .or-halo { background:radial-gradient(circle, rgba(37,208,224,.42) 0%, rgba(37,208,224,.12) 40%, transparent 66%); }
+.tema-turquesa .or-centro { --anillo:#10bfd0; }
+.tema-turquesa .or-agua stop:last-child { stop-color:#0278a8; }
+/* Vidrio: burbujas blancas con aro y brillo de color */
+.tema-vidrio .or-burbuja { background:radial-gradient(circle at 32% 26%, #fff, #f3f8ff 60%, #e6f0fc); color:var(--g2);
+  box-shadow:0 0 0 3px var(--g1), 0 0 18px 2px color-mix(in srgb, var(--g1) 55%, transparent), 0 10px 20px rgba(20,60,140,.15); }
+.tema-vidrio .or-llenado { background:linear-gradient(180deg, var(--g1), var(--g2)); }
+.tema-vidrio .or-txt { color:var(--g2); filter:saturate(1.2) brightness(.8); }
+.tema-vidrio .or-aro { border:2px solid rgba(26,140,255,.25); box-shadow:0 0 22px rgba(26,140,255,.25); }
+.tema-vidrio .or-centro { box-shadow:0 18px 44px rgba(10,95,224,.30), 0 0 0 3px #fff, 0 0 0 6px #7cc4ff, 0 0 40px 10px rgba(124,196,255,.45); }
+.tema-vidrio .or-fondo { opacity:.7; }
 @media (prefers-reduced-motion: reduce) { .or-centro, .or-halo, .or-aro { animation:none; } .or-nivel { transition:none; } }
 .or-card { background:rgba(255,255,255,.92); border:1px solid #e3ecf7; border-radius:18px; padding:10px 12px; margin-top:12px; box-shadow:0 6px 18px rgba(24,95,165,.06); }
 .or-card-tit { font-size:12px; color:#6b7a90; text-transform:uppercase; letter-spacing:.06em; margin-bottom:4px; }
