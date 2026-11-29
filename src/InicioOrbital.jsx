@@ -53,11 +53,19 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
   const mov = useRef({ rot: 0, vel: 0, auto: (2 * Math.PI) / 110, arrastre: null, movido: false, t0: 0, quieto: false });
   // Órbita ovalada (más alta que ancha) para que quepan las 12 funciones con aire.
   // Unidades: ancho = 100; alto = ALTO. Radio horizontal RX, vertical RY.
-  const ALTO = 124, RX = 42, RY = 51, CY = ALTO / 2;
+  const ALTO = 124, RX = 40, RY = 51, CY = ALTO / 2;
   const [listo, setListo] = useState(false);
   // Paleta elegida (se guarda en el equipo): océano (colores vivos por función), turquesa o vidrio.
   const TEMAS = ["oceano", "turquesa", "vidrio"];
   const [tema, setTema] = useState(() => { try { return localStorage.getItem("aq_tema") || "oceano"; } catch { return "oceano"; } });
+  // La zona de la barra de estado y los bordes de la página toman el color del tema.
+  useEffect(() => {
+    const h = document.documentElement, b = document.body;
+    const prev = [h.style.background, b.style.background];
+    const c = { oceano: "#1aa8ff", turquesa: "#12d4d0", vidrio: "#b9ecff" }[tema] || "#1aa8ff";
+    h.style.background = c; b.style.background = c;
+    return () => { h.style.background = prev[0]; b.style.background = prev[1]; };
+  }, [tema]);
   useEffect(() => { try { localStorage.setItem("aq_tema", tema); } catch { /* noop */ } }, [tema]);
   useEffect(() => { const t = setTimeout(() => setListo(true), 1700); return () => clearTimeout(t); }, []);
   // Las gotas usan SMIL (funciona en Safari): se disparan al montar cada chorro.
@@ -218,7 +226,7 @@ export default function InicioOrbital({ nombre, avisos, meta, onIr, onClasico, o
           {ORBITA.map((o, i) => {
             const b = o.badge ? avisos[o.badge] : 0;
             return (
-              <button key={o.v} ref={(el) => { itemsRef.current[i] = el; }} className={"or-item" + (listo ? " listo" : "") + (activo === o.v ? " elegido" : activo ? " apagado" : "")}
+              <button key={o.v} ref={(el) => { itemsRef.current[i] = el; }} className={"or-item" + (listo ? " listo" : "") + (b > 0 ? " alerta" : " calmo") + (activo === o.v ? " elegido" : activo ? " apagado" : "")}
                 style={{ left: "50%", top: "50%", "--c": o.c, "--g1": (tema === "turquesa" ? o.t : o.g)[0], "--g2": (tema === "turquesa" ? o.t : o.g)[1] }}
                 onClick={() => elegir(o, i)} aria-label={o.l + (b ? `, ${b} pendientes` : "")}>
                 <span className="or-burbuja">
@@ -419,7 +427,15 @@ const css = `
 .tema-vidrio .or-fondo { opacity:.7; }
 /* ── Fondo vivo a pantalla completa + acabado "HD" ─────────────── */
 .or-wrap { position:relative; z-index:1; min-height:calc(100svh - 24px); display:flex; flex-direction:column; }
-.or-wrap .or-orbita { margin-top:auto; width:min(96vw, 430px, calc((100svh - 190px) / 1.24)); aspect-ratio:100 / 124; }
+.or-wrap .or-orbita { margin-top:auto; width:min(100%, 430px, calc((100svh - 190px) / 1.24)); aspect-ratio:100 / 124; }
+.or-wrap { margin:-14px -10px 0; overflow-x:clip; max-width:none; width:auto; }
+.or-item.calmo .or-burbuja { filter:saturate(.3) brightness(1.05); opacity:.7; box-shadow:0 4px 10px rgba(0,30,90,.15) !important; transform:scale(.9); }
+.or-item.calmo .or-txt { opacity:.7; }
+.or-item.calmo.elegido .or-burbuja { filter:none; opacity:1; }
+.or-item.alerta .or-burbuja { animation:or-alerta 2.4s ease-in-out infinite; }
+.or-item.alerta .or-txt { color:#fff; text-shadow:0 1px 3px rgba(0,20,70,.55); }
+.tema-vidrio .or-item.alerta .or-txt { color:var(--g2); text-shadow:none; }
+@keyframes or-alerta { 0%,100% { box-shadow:0 10px 22px color-mix(in srgb, var(--g2) 45%, transparent), 0 0 0 0 color-mix(in srgb, var(--g1) 55%, transparent); } 50% { box-shadow:0 10px 22px color-mix(in srgb, var(--g2) 45%, transparent), 0 0 0 9px color-mix(in srgb, var(--g1) 0%, transparent); } }
 .or-wrap .or-meta { margin-bottom:auto; }
 .or-bg { position:fixed; inset:0; z-index:-1; overflow:hidden; pointer-events:none; }
 .tema-oceano .or-bg { background:radial-gradient(120% 70% at 50% 0%, #7fd3ff 0%, rgba(127,211,255,0) 60%), linear-gradient(165deg, #1fb6ff 0%, #0a7cff 42%, #2f4cff 78%, #5a2df0 100%); }
@@ -427,7 +443,7 @@ const css = `
 .tema-vidrio .or-bg { background:radial-gradient(120% 70% at 50% 0%, #ffffff 0%, rgba(255,255,255,0) 55%), linear-gradient(165deg, #b9ecff 0%, #8fd8ff 45%, #a9b8ff 100%); }
 .or-burb { position:absolute; bottom:-30px; border-radius:50%; background:radial-gradient(circle at 30% 30%, rgba(255,255,255,.9), rgba(255,255,255,.15) 70%); box-shadow:0 0 10px rgba(255,255,255,.35); animation:or-sube 12s linear infinite; }
 @keyframes or-sube { 0% { transform:translateY(0) translateX(0); opacity:0; } 10% { opacity:.8; } 50% { transform:translateY(-55vh) translateX(10px); } 100% { transform:translateY(-110vh) translateX(-8px); opacity:0; } }
-.or-top { margin:6px 4px 4px; }
+.or-top { margin:6px 12px 4px; }
 .or-saludo { font-size:19px; }
 .tema-oceano .or-saludo, .tema-turquesa .or-saludo { color:#fff; text-shadow:0 2px 8px rgba(0,30,90,.35); }
 .tema-oceano .or-hola, .tema-turquesa .or-hola { color:rgba(255,255,255,.85); }
