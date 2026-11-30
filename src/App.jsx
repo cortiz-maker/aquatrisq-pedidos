@@ -1349,6 +1349,7 @@ export default function App() {
   // los agendados) para gestionarlos al tomar el pedido.
   const [avisoBidones, setAvisoBidones] = useState(null); // { cantidad, guias, detalle:[{guia,cantidad,dias,fecha,chofer,agendado}] }
   const [retirarBidones, setRetirarBidones] = useState(true); // retirar los pendientes con este pedido
+  const [retiroGuias, setRetiroGuias] = useState([]); // retiro de bidones: guías pendientes seleccionadas
 
   // ── Cobranza / gestión de cobro (Pago = No en el formulario de entrega) ──
   const [entregasMap, setEntregasMap] = useState({});   // guide -> dt_entregas (pedidos del dashboard)
@@ -5280,6 +5281,7 @@ export default function App() {
   function prepararRetiro() {
     const rbv = productos.find((p) => esLineaRetiro(p));
     if (!rbv) { setResultado({ ok: false, msg: "Falta el producto RBV · Retiro bidones vacíos en la base." }); return; }
+    setRetiroGuias(avisoBidones ? avisoBidones.detalle.map((b) => b.guia) : []);
     setItems([{
       key: crypto.randomUUID(),
       producto_id: rbv.id,
@@ -5293,6 +5295,15 @@ export default function App() {
     setConsumePlan(false);
     if (avisoBidones) setRetirarBidones(true);
     setResultado(null);
+  }
+
+  // Marca/desmarca una guía pendiente en el retiro; la cantidad a retirar es
+  // el total de bidones de las guías seleccionadas.
+  function toggleRetiroGuia(guia) {
+    const sel = retiroGuias.includes(guia) ? retiroGuias.filter((g) => g !== guia) : [...retiroGuias, guia];
+    setRetiroGuias(sel);
+    const total = (avisoBidones?.detalle || []).filter((b) => sel.includes(b.guia)).reduce((t, b) => t + b.cantidad, 0);
+    if (total > 0) setItems((prev) => prev.map((it) => (esLineaRetiro(productos.find((p) => p.id === it.producto_id)) ? { ...it, cantidad: total } : it)));
   }
 
   function agregarItem() {
@@ -5402,6 +5413,10 @@ export default function App() {
     if (esPedidoRetiro && lineasRetiro.some((it) => Number(it.precio_unit) !== 0))
       return "El retiro de bidones no tiene cobro: el precio debe ser $0.";
     if (esPedidoRetiro && totalDesc > 0) return "El retiro de bidones no lleva descuentos.";
+    if (esPedidoRetiro && avisoBidones && retiroGuias.length) {
+      const sel = avisoBidones.detalle.filter((b) => retiroGuias.includes(b.guia)).reduce((t, b) => t + b.cantidad, 0);
+      if (bidonesARetirar < sel) return `Seleccionaste ${sel} bidón(es) pendientes; la cantidad a retirar no puede ser menor.`;
+    }
     if (tipoDocumento === "factura" && !esPedidoRetiro && !rutFactura.trim()) return "Para factura necesitas el RUT de facturación.";
     if (esPedidoCompra)
       return "Las compras ya no se ingresan como pedido: regístrala en el menú Compras (no se envía a DispatchTrack).";
@@ -5524,9 +5539,11 @@ export default function App() {
         observacion: [
           esPedidoRetiro ? `LOGÍSTICA INVERSA · Retiro de ${bidonesARetirar} bidón(es) vacío(s). Sin cobro, no lleva carga.` : "",
           observacion.trim(),
-          avisoBidones && retirarBidones
-            ? `Retirar ${avisoBidones.cantidad} bidón(es) vacío(s) pendiente(s) (guía(s) ${avisoBidones.guias.join(", ")}).`
-            : "",
+          esPedidoRetiro
+            ? (retiroGuias.filter((g) => avisoBidones?.guias.includes(g)).length ? `Bidones pendientes que se devuelven: guía(s) ${retiroGuias.filter((g) => avisoBidones?.guias.includes(g)).join(", ")}.` : "")
+            : avisoBidones && retirarBidones
+              ? `Retirar ${avisoBidones.cantidad} bidón(es) vacío(s) pendiente(s) (guía(s) ${avisoBidones.guias.join(", ")}).`
+              : "",
         ].filter(Boolean).join(" ") || null,
         es_fine: rol !== "distribuidor" && (esFine || esFineMini),
         fine_minimarket: rol !== "distribuidor" && esFineMini,
@@ -5553,11 +5570,14 @@ export default function App() {
 
       // 1b) Bidones pendientes: quedan agendados para retirarse con este pedido
       // (best-effort; en "Bidones" aparece el número de este pedido precargado).
-      if (avisoBidones && retirarBidones && avisoBidones.guias.length) {
+      const guiasAgendar = esPedidoRetiro
+        ? retiroGuias.filter((g) => avisoBidones?.guias.includes(g))
+        : (avisoBidones && retirarBidones ? avisoBidones.guias : []);
+      if (avisoBidones && guiasAgendar.length) {
         try {
           await supabase.from("pedidos")
             .update({ bidones_proximo_pedido: true, bidones_retiro_guia: pedido.numero_guia || null })
-            .in("numero_guia", avisoBidones.guias)
+            .in("numero_guia", guiasAgendar)
             .is("bidones_retirados_en", null);
         } catch { /* no bloquea el pedido */ }
       }
@@ -5662,6 +5682,7 @@ export default function App() {
       setDocumentoInmediato(false);
       // Reset completo: volvemos al inicio en una pantalla limpia.
       setItems([]);
+      setRetiroGuias([]);
       setDescuentos([]);
       setObservacion("");
       setCompraDet(COMPRA_VACIA);
@@ -9826,7 +9847,22 @@ export default function App() {
                     <div className="aq-resumen-nota" style={{ background: "#e8f6fb", border: "1px solid #9fd3e6", color: "#0b5d7a", borderRadius: 10, padding: "10px 12px", margin: "0 0 10px" }}>
                       <strong>♻ Logística inversa · retiro de {bidonesARetirar} bidón(es) vacío(s)</strong><br />
                       Va a la ruta como una parada más, en $0: no suma a ventas ni a la meta, no pasa a cobranza y no genera boleta, factura ni correo al cliente.
-                      {avisoBidones ? ` Quedan asociados los ${avisoBidones.cantidad} bidón(es) pendientes del cliente.` : " El cliente no tiene bidones pendientes registrados: indica en la observación a qué corresponden."}
+                      {!avisoBidones && " El cliente no tiene bidones pendientes registrados: indica en la observación a qué corresponden (p. ej. cambio de domicilio)."}
+                      {avisoBidones && (
+                        <div style={{ marginTop: 8 }}>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>Bidones pendientes que devuelve (se descuentan al cerrar el retiro en DispatchTrack):</div>
+                          {avisoBidones.detalle.map((b) => (
+                            <label key={b.guia} className="aq-check-inline" style={{ display: "flex", gap: 8, alignItems: "center", margin: "2px 0" }}>
+                              <input type="checkbox" checked={retiroGuias.includes(b.guia)} onChange={() => toggleRetiroGuia(b.guia)} />
+                              <span>Guía {b.guia} · <strong>{b.cantidad}</strong> bidón(es){b.fecha ? " · " + b.fecha.toLocaleDateString("es-CL", { day: "2-digit", month: "short" }) : ""}</span>
+                            </label>
+                          ))}
+                          <div style={{ marginTop: 4 }}>
+                            Total a retirar: <strong>{bidonesARetirar}</strong> bidón(es)
+                            {retiroGuias.length === 0 ? " (sin pendientes asociados)" : ""}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                   {items.length === 0 ? (
