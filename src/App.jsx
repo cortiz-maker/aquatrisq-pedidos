@@ -4813,9 +4813,36 @@ export default function App() {
         if (error) throw error;
         setOkDom("Domicilio agregado.");
       } else {
-        const { error } = await supabase.from("domicilios").update(payload).eq("id", domEdit.id);
-        if (error) throw error;
-        setOkDom("Domicilio actualizado.");
+        // Cambio de dirección = mudanza: NO se sobrescribe el domicilio (rompería el
+        // histórico de entregas y el contacto en DispatchTrack). Se crea un domicilio
+        // nuevo con identificador propio y el anterior queda guardado.
+        const orig = todosDomicilios.find((d) => d.id === domEdit.id) || {};
+        const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+        const cambioDir = norm(orig.direccion) !== norm(payload.direccion) || norm(orig.comuna) !== norm(payload.comuna);
+        const esMudanza = cambioDir && window.confirm(
+          "Cambió la dirección.\n\nAceptar: el cliente se cambió de domicilio. Se crea un domicilio NUEVO y el anterior queda guardado (histórico y DispatchTrack intactos).\n\nCancelar: solo es una corrección de la misma dirección (error de tipeo)."
+        );
+        if (esMudanza) {
+          const base = String(orig.identificador_dt || payload.identificador_dt).split("-")[0];
+          const sufijos = todosDomicilios
+            .map((d) => String(d.identificador_dt || ""))
+            .filter((id) => id.split("-")[0] === base)
+            .map((id) => parseInt(id.split("-")[1], 10) || 0);
+          const nuevoId = base + "-" + (Math.max(0, ...sufijos) + 1);
+          const principal = payload.es_principal || !!orig.es_principal;
+          const { error: eIns } = await supabase.from("domicilios").insert({ ...payload, identificador_dt: nuevoId, es_principal: principal, activo: true });
+          if (eIns) throw eIns;
+          // El anterior queda tal cual (dirección original), solo deja de ser principal.
+          if (principal && orig.es_principal) {
+            const { error: eOld } = await supabase.from("domicilios").update({ es_principal: false }).eq("id", domEdit.id);
+            if (eOld) throw eOld;
+          }
+          setOkDom(`Domicilio nuevo creado (${nuevoId}). El anterior (${orig.identificador_dt}) queda guardado con su dirección.`);
+        } else {
+          const { error } = await supabase.from("domicilios").update(payload).eq("id", domEdit.id);
+          if (error) throw error;
+          setOkDom("Domicilio actualizado.");
+        }
       }
       // Refresca índice global de domicilios
       const { data: nuevos } = await supabase.from("domicilios").select("*").eq("cliente_id", cliEdit.id);
