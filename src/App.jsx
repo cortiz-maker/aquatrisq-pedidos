@@ -381,6 +381,10 @@ function compraTieneCantidades(c) {
 function esLineaCompra(l) {
   return String(l?.codigo || "").toUpperCase() === "CP1" || /^compra$/i.test(String(l?.nombre || "").trim());
 }
+// Logística inversa: línea RBV · Retiro bidones vacíos (sin cobro, no suma a ventas ni meta).
+function esLineaRetiro(l) {
+  return String(l?.codigo || "").toUpperCase() === "RBV";
+}
 let PRECIOS_PROV = []; // filas de precios_proveedor (proveedor '*' = general)
 let _preciosProvPromise = null;
 async function cargarPreciosProveedor(forzar = false) {
@@ -5271,6 +5275,26 @@ export default function App() {
   }, [buscarCliente, clientes, todosDomicilios]);
 
   // ── Líneas de producto ─────────────────────────────────────
+  // Logística inversa: deja el pedido como "Retiro de bidones vacíos" ($0).
+  // La cantidad parte con los bidones pendientes del cliente (si hay) o 1.
+  function prepararRetiro() {
+    const rbv = productos.find((p) => esLineaRetiro(p));
+    if (!rbv) { setResultado({ ok: false, msg: "Falta el producto RBV · Retiro bidones vacíos en la base." }); return; }
+    setItems([{
+      key: crypto.randomUUID(),
+      producto_id: rbv.id,
+      cantidad: avisoBidones?.cantidad || 1,
+      precio_unit: 0,
+      precio_editado: true,
+    }]);
+    setDescuentos([]);
+    setTipoDocumento("sin_documento");
+    setDocumentoInmediato(false);
+    setConsumePlan(false);
+    if (avisoBidones) setRetirarBidones(true);
+    setResultado(null);
+  }
+
   function agregarItem() {
     const prod = productos[0];
     if (!prod) return;
@@ -5361,6 +5385,9 @@ export default function App() {
     const prod = productos.find((p) => p.id === it.producto_id);
     return prod && esLineaCompra(prod);
   });
+  const lineasRetiro = items.filter((it) => esLineaRetiro(productos.find((p) => p.id === it.producto_id)));
+  const esPedidoRetiro = items.length > 0 && lineasRetiro.length === items.length;
+  const bidonesARetirar = lineasRetiro.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
   function validar() {
     if (!cliente) return "Elige un cliente.";
     if (cliente.lista_negra)
@@ -5370,7 +5397,12 @@ export default function App() {
     if (!domicilioId) return "Elige un domicilio de entrega.";
     if (items.length === 0) return "Agrega al menos un producto.";
     if (items.some((it) => !it.producto_id || Number(it.cantidad) <= 0)) return "Revisa cantidades y productos de las líneas.";
-    if (tipoDocumento === "factura" && !rutFactura.trim()) return "Para factura necesitas el RUT de facturación.";
+    if (lineasRetiro.length && !esPedidoRetiro)
+      return "El retiro de bidones (logística inversa) va como pedido aparte: deja solo la línea RBV. Si además hay venta, usa el aviso \"Retirar estos bidones en esta entrega\".";
+    if (esPedidoRetiro && lineasRetiro.some((it) => Number(it.precio_unit) !== 0))
+      return "El retiro de bidones no tiene cobro: el precio debe ser $0.";
+    if (esPedidoRetiro && totalDesc > 0) return "El retiro de bidones no lleva descuentos.";
+    if (tipoDocumento === "factura" && !esPedidoRetiro && !rutFactura.trim()) return "Para factura necesitas el RUT de facturación.";
     if (esPedidoCompra)
       return "Las compras ya no se ingresan como pedido: regístrala en el menú Compras (no se envía a DispatchTrack).";
     if (esPedidoCompra && CAMPOS_PRECIO_PROV.some(({ k }) => Number(compraDet[k]) < 0))
@@ -5481,14 +5513,16 @@ export default function App() {
         fecha_min_entrega: fechaMin ? new Date(fechaMin).toISOString() : null,
         fecha_max_entrega: fechaMax ? new Date(fechaMax).toISOString() : null,
         marca: marca || null,
-        tipo_pago: tipoPago,
-        por_cobrar: tipoPago === "Por Cobrar",
-        tipo_documento: tipoDocumento,
-        documento_inmediato: tipoDocumento !== "sin_documento" && documentoInmediato,
-        rut_factura: tipoDocumento === "factura" ? rutFactura.trim() : null,
-        monto_total: montoTotal,
+        tipo_pago: esPedidoRetiro ? "Pedido Pagado" : tipoPago,
+        por_cobrar: !esPedidoRetiro && tipoPago === "Por Cobrar",
+        tipo_documento: esPedidoRetiro ? "sin_documento" : tipoDocumento,
+        documento_inmediato: !esPedidoRetiro && tipoDocumento !== "sin_documento" && documentoInmediato,
+        rut_factura: !esPedidoRetiro && tipoDocumento === "factura" ? rutFactura.trim() : null,
+        monto_total: esPedidoRetiro ? 0 : montoTotal,
+        es_retiro: esPedidoRetiro,
         origen: rol === "distribuidor" ? "distribuidor" : "formulario",
         observacion: [
+          esPedidoRetiro ? `LOGÍSTICA INVERSA · Retiro de ${bidonesARetirar} bidón(es) vacío(s). Sin cobro, no lleva carga.` : "",
           observacion.trim(),
           avisoBidones && retirarBidones
             ? `Retirar ${avisoBidones.cantidad} bidón(es) vacío(s) pendiente(s) (guía(s) ${avisoBidones.guias.join(", ")}).`
@@ -5624,7 +5658,7 @@ export default function App() {
       setVista("confirmacion");
 
       // Documento inmediato: refrescamos la alerta al tiro.
-      if (tipoDocumento !== "sin_documento" && documentoInmediato) cargarDocsInm();
+      if (!esPedidoRetiro && tipoDocumento !== "sin_documento" && documentoInmediato) cargarDocsInm();
       setDocumentoInmediato(false);
       // Reset completo: volvemos al inicio en una pantalla limpia.
       setItems([]);
@@ -7918,12 +7952,18 @@ export default function App() {
                   const ventas = [];
                   const compras = [];
                   let gestionados = 0;
+                  let retirosPend = 0, vaciosPend = 0;
                   peds.forEach((p) => {
                     const its = itemsPorPed[p.id] || [];
                     const ent = entPorGuia[p.numero_guia];
                     const gest = entregaGestionada(ent);
                     const esCompra = its.length > 0 && its.every(esLineaCompra);
-                    const fila = { p, its: its.filter((it) => !esLineaCompra(it)), ent, gest };
+                    const retiroIts = its.filter(esLineaRetiro);
+                    if (retiroIts.length && !gest) {
+                      retirosPend += 1;
+                      vaciosPend += retiroIts.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
+                    }
+                    const fila = { p, its: its.filter((it) => !esLineaCompra(it) && !esLineaRetiro(it)), ent, gest };
                     if (esCompra) compras.push(fila); else ventas.push(fila);
                     if (gest) gestionados += 1;
                   });
@@ -7934,7 +7974,7 @@ export default function App() {
                   compras.filter((c) => !c.gest).forEach((c) => { const d = compraDePedido(c.p); sumarCompra(totComp, d); sumarCompra(compDia, d); });
                   const rutas = [...new Set(peds.map((p) => p.dt_route_id).filter(Boolean))];
                   const sinRuta = peds.filter((p) => !p.dt_route_id && !p._compraApp).length;
-                  return { ch, peds, ventas, compras, gestionados, tot, totComp, rutas, sinRuta };
+                  return { ch, peds, ventas, compras, gestionados, tot, totComp, rutas, sinRuta, retirosPend, vaciosPend };
                 });
                 const etiqueta = f === hoy ? "Hoy · " : f === manana ? "Mañana · " : "";
                 return (
@@ -7974,6 +8014,11 @@ export default function App() {
                           <div className="aq-carga-totales">
                             {prodOrd.length === 0 && !CAMPOS_PRECIO_PROV.some(({ k }) => b.totComp[k] > 0) && (
                               <span className="aq-muted">Nada pendiente por cargar.</span>
+                            )}
+                            {b.vaciosPend > 0 && (
+                              <div className="aq-carga-tot" title="Logística inversa: no se carga, se retira en ruta" style={{ background: "#e8f6fb", borderColor: "#9fd3e6" }}>
+                                <span className="n">{b.vaciosPend}</span><span>♻ Vacíos a retirar ({b.retirosPend} retiro{b.retirosPend > 1 ? "s" : ""})</span>
+                              </div>
                             )}
                             {prodOrd.map(([k, n]) => (
                               <div key={k} className="aq-carga-tot"><span className="n">{fmtN(n)}</span><span>{k}</span></div>
@@ -9770,8 +9815,20 @@ export default function App() {
                 <section className="aq-card">
                   <div className="aq-row-head">
                     <h2>Productos</h2>
-                    <button className="aq-btn-sec" onClick={agregarItem}>+ Agregar línea</button>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {!esPedidoRetiro && (
+                        <button className="aq-btn-sec" onClick={prepararRetiro} title="Logística inversa: retiro de bidones vacíos, sin cobro">♻ Retiro de bidones</button>
+                      )}
+                      <button className="aq-btn-sec" onClick={agregarItem}>+ Agregar línea</button>
+                    </div>
                   </div>
+                  {esPedidoRetiro && (
+                    <div className="aq-resumen-nota" style={{ background: "#e8f6fb", border: "1px solid #9fd3e6", color: "#0b5d7a", borderRadius: 10, padding: "10px 12px", margin: "0 0 10px" }}>
+                      <strong>♻ Logística inversa · retiro de {bidonesARetirar} bidón(es) vacío(s)</strong><br />
+                      Va a la ruta como una parada más, en $0: no suma a ventas ni a la meta, no pasa a cobranza y no genera boleta, factura ni correo al cliente.
+                      {avisoBidones ? ` Quedan asociados los ${avisoBidones.cantidad} bidón(es) pendientes del cliente.` : " El cliente no tiene bidones pendientes registrados: indica en la observación a qué corresponden."}
+                    </div>
+                  )}
                   {items.length === 0 ? (
                     <p className="aq-muted">Agrega los productos del pedido.</p>
                   ) : (
@@ -9827,7 +9884,7 @@ export default function App() {
                 )}
 
                 {/* Descuentos */}
-                {rol !== "distribuidor" && (
+                {rol !== "distribuidor" && !esPedidoRetiro && (
                 <section className="aq-card">
                   <div className="aq-row-head">
                     <h2>Descuentos</h2>
@@ -9876,8 +9933,8 @@ export default function App() {
                 </section>
                 )}
 
-                {/* Documento y pago */}
-                {rol !== "distribuidor" && (
+                {/* Documento y pago (no aplica a retiros de bidones) */}
+                {rol !== "distribuidor" && !esPedidoRetiro && (
                 <section className="aq-card">
                   <h2>Documento y pago</h2>
                   <div className="aq-grid">
