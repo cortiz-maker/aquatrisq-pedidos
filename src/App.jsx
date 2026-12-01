@@ -1232,7 +1232,7 @@ export default function App() {
   const [cargandoCajaHoy, setCargandoCajaHoy] = useState(false);
   async function cargarCajaHoy() {
     setCargandoCajaHoy(true);
-    try { setCajaHoy(await calcularCajaMes(new Date().toISOString().slice(0, 7))); } catch { setCajaHoy(null); }
+    try { setCajaHoy(await calcularCajaMes(new Date().toISOString().slice(0, 7))); } catch { setCajaHoy(false); }
     finally { setCargandoCajaHoy(false); }
   }
   const enVistaCaja = vista === "compras" || vista === "deudasprov";
@@ -10874,45 +10874,6 @@ input:disabled { background:#f1f3f8; color:var(--muted); cursor:not-allowed; }
   padding:1px 6px; border-radius:20px; vertical-align:2px; }
 .aq-nav button.on .aq-nav-alert { background:var(--bad); color:#fff; }
 
-/* Efectivo en poder de los choferes (saldo a la fecha): recaudado en efectivo − compras
-   pagadas en ruta − compras a proveedor pagadas − rendiciones entregadas. Mismo cálculo
-   que "Efectivo libre / a Rendir" del Panel, mostrado por persona. */
-function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
-  const ef = caja?.efectivo;
-  const personas = (ef?.choferes || []).filter((c) => Math.round(c.aRendir) !== 0);
-  return (
-    <div className="aq-efch">
-      <div className="aq-efch-cab">
-        <div>
-          <span className="aq-efch-tit">💵 Efectivo en poder de los choferes</span>
-          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones</span>
-        </div>
-        <div className="aq-efch-btns">
-          <button className="aq-btn-sec" onClick={onActualizar} disabled={cargando}>{cargando ? "Calculando…" : "↻ Actualizar"}</button>
-          {ef && <button className="aq-btn-sec" onClick={onDetalle}>Ver desglose</button>}
-        </div>
-      </div>
-      {!ef && <p className="aq-muted" style={{ margin: "8px 0 0" }}>{cargando ? "Calculando efectivo…" : "Sin datos de caja."}</p>}
-      {ef && (
-        <div className="aq-efch-grid">
-          <div className="aq-efch-total">
-            <span>Total en poder</span>
-            <strong className={ef.aRendir < 0 ? "neg" : ""}>{CLP(ef.aRendir)}</strong>
-          </div>
-          {personas.length === 0 && <div className="aq-efch-p vacio">Nadie tiene efectivo pendiente de rendir.</div>}
-          {personas.map((c) => (
-            <div className="aq-efch-p" key={c.chofer}>
-              <span>👤 {c.chofer}</span>
-              <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
-              <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /* Tarjetas de alerta de gestión en el dashboard de Inicio (motivan a resolver pendientes) */
 .aq-gestion-alerts { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px,1fr)); gap:10px; margin-top:10px; }
 .aq-alert-card { border-radius:14px; padding:16px 18px; text-align:left; cursor:pointer; font:inherit; display:flex;
@@ -10961,4 +10922,44 @@ html, body { overflow-x:hidden; }
   .aq-sumup-item .aq-sumup-sub { grid-column:1 / 3; text-align:left; }
 }
 `;
+
+/* Efectivo en poder de los choferes (saldo a la fecha): recaudado en efectivo − compras
+   pagadas en ruta − compras a proveedor pagadas − rendiciones entregadas. Mismo cálculo
+   que "Efectivo libre / a Rendir" del Panel, mostrado por persona. */
+function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
+  const ef = caja?.efectivo;
+  const personas = (ef?.choferes || []).filter((c) => Math.round(c.aRendir) !== 0);
+  return (
+    <div className="aq-efch">
+      <div className="aq-efch-cab">
+        <div>
+          <span className="aq-efch-tit">💵 Efectivo en poder de los choferes</span>
+          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones</span>
+        </div>
+        <div className="aq-efch-btns">
+          <button className="aq-btn-sec" onClick={onActualizar} disabled={cargando}>{cargando ? "Calculando…" : "↻ Actualizar"}</button>
+          {ef && <button className="aq-btn-sec" onClick={onDetalle}>Ver desglose</button>}
+        </div>
+      </div>
+      {!ef && <p className="aq-muted" style={{ margin: "8px 0 0" }}>{cargando ? "Calculando efectivo…" : "Sin datos de caja."}</p>}
+      {ef && (
+        <div className="aq-efch-grid">
+          <div className="aq-efch-total">
+            <span>Total en poder</span>
+            <strong className={ef.aRendir < 0 ? "neg" : ""}>{CLP(ef.aRendir)}</strong>
+          </div>
+          {personas.length === 0 && <div className="aq-efch-p vacio">Nadie tiene efectivo pendiente de rendir.</div>}
+          {personas.map((c) => (
+            <div className="aq-efch-p" key={c.chofer}>
+              <span>👤 {c.chofer}</span>
+              <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
+              <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 
