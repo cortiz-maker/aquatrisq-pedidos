@@ -704,6 +704,10 @@ const moverMes = (mesKey, delta) => {
 const EXCLUIR_GUIAS = new Set(["AQ00015", "AQ00012", "AQ00006"]);
 // Chofer real cuando DispatchTrack dejó el campo vacío. Clave = guía sin guiones.
 const CHOFER_OVERRIDE = { "AQ00043": "Felipe Hernandez" };
+// Responsable del efectivo (decisión dic-2026): todo el efectivo a rendir se le asigna a Italo,
+// incluidos los saldos históricos de Felipe (se fue en junio), los movimientos sin chofer y los
+// de la ruta de César. En el detalle se conserva el chofer original de DispatchTrack.
+const RESPONSABLE_EFECTIVO = "Italo Loiza";
 // Compras Proveedor mal marcadas "Pagado" en DispatchTrack y que están PENDIENTES.
 const FORZAR_PENDIENTE = new Set(["AQ00013", "AQ00193", "AQ00249"]);
 
@@ -789,25 +793,25 @@ async function descargarResumenEjecutivo(ger) {
       ["A Rendir", c.aRendir],
       ["", ""],
     ];
-    const recCh = (ef.recaudaciones || []).filter((x) => x.chofer === c.chofer);
+    const recCh = (ef.recaudaciones || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
     if (recCh.length) {
       filas.push(["Detalle recaudación", ""], ["Guía", "Monto"]);
       recCh.forEach((x) => filas.push([x.guide || "", x.monto]));
       filas.push(["", ""]);
     }
-    const comprasCh = (ef.compras || []).filter((x) => x.chofer === c.chofer);
+    const comprasCh = (ef.compras || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
     if (comprasCh.length) {
       filas.push(["Detalle compras (≠ rendición)", "", ""], ["Tipo", "Guía", "Monto"]);
       comprasCh.forEach((x) => filas.push([x.tipo, x.guide || "", x.monto]));
       filas.push(["", "", ""]);
     }
-    const provCh = (ef.compraProvPagadoDet || []).filter((x) => x.chofer === c.chofer);
+    const provCh = (ef.compraProvPagadoDet || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
     if (provCh.length) {
       filas.push(["Detalle compra proveedor pagada", "", ""], ["Proveedor", "Guía", "Monto"]);
       provCh.forEach((x) => filas.push([x.proveedor, x.guide || "", x.monto]));
       filas.push(["", "", ""]);
     }
-    const rendCh = (ef.rendiciones || []).filter((x) => x.chofer === c.chofer);
+    const rendCh = (ef.rendiciones || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
     if (rendCh.length) {
       filas.push(["Detalle rendiciones de efectivo", ""], ["Guía", "Monto"]);
       rendCh.forEach((x) => filas.push([x.guide || "", x.monto]));
@@ -884,8 +888,10 @@ async function calcularCajaMes(mesKey) {
     const guiasDelMesSet = new Set(); // sólo para "costo recargas": flujo exacto del mes.
     const guiasHasta = [];
     const vistos = new Set();
+    const mesDeGuia = {}; // guía → mes (YYYY-MM) en que se creó el pedido, para la caja mensual
     (peds || []).forEach((p) => {
       if (!p.numero_guia) return;
+      if (!mesDeGuia[p.numero_guia]) mesDeGuia[p.numero_guia] = (p.created_at || "").slice(0, 7);
       if ((p.created_at || "").slice(0, 7) === mesKey) guiasDelMesSet.add(p.numero_guia);
       if (!vistos.has(p.numero_guia)) { vistos.add(p.numero_guia); guiasHasta.push(p.numero_guia); }
     });
@@ -924,15 +930,22 @@ async function calcularCajaMes(mesKey) {
     let generadoProv = 0, pagadoProvTotal = 0;
     const diasCosto = {};
     const chofMap = {};
-    const slotChofer = (nombre) => {
+    const slotChofer = (nombreDT, mes) => {
+      const nombre = RESPONSABLE_EFECTIVO;
       if (!chofMap[nombre]) chofMap[nombre] = { chofer: nombre, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0, aRendir: 0 };
-      return chofMap[nombre];
+      // Movimientos por mes (el saldo se arrastra al mes siguiente en la vista mensual).
+      const m = mes || "sin-fecha";
+      if (!porMes[m]) porMes[m] = { mes: m, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 };
+      const cm = chofMap[nombre], pm = porMes[m];
+      // Devuelve un "slot" que suma a la vez al responsable y al mes.
+      return new Proxy(cm, { get: (t, k) => t[k], set: (t, k, v) => { const d = v - t[k]; t[k] = v; if (k in pm) pm[k] += d; return true; } });
     };
+    const porMes = {};
     Object.values(porGuia).forEach((e) => {
       const gN = normGuia(e.guide);
       if (EXCLUIR_GUIAS.has(gN)) return;
       const chofer = CHOFER_OVERRIDE[gN] || (e.chofer || "").trim() || "Sin chofer";
-      const sc = slotChofer(chofer);
+      const sc = slotChofer(chofer, mesDeGuia[e.guide]);
       if (esEfectivoRecaudado(e)) {
         const m = montoEfectivoRecaudado(e);
         efectivo.recaudacion += m; sc.recaudacion += m;
@@ -1008,7 +1021,7 @@ async function calcularCajaMes(mesKey) {
       generadoProv += m;
       if (pagada) pagadoProvTotal += m; else pagadoProvTotal += abonado;
       if (c.estado_pago === "pagado" && c.medio_pago === "efectivo_ruta") {
-        const sc = slotChofer(chofer);
+        const sc = slotChofer(chofer, String(c.fecha || "").slice(0, 7));
         if (c.clasificacion === "general") {
           efectivo.comprasNoRend += m; sc.comprasNoRend += m;
           efectivo.compras.push({ guide: c.numero, monto: m, tipo: "Compra general · " + c.proveedor_nombre, chofer });
@@ -1052,6 +1065,18 @@ async function calcularCajaMes(mesKey) {
     efectivo.choferes = Object.values(chofMap).map((c) => ({
       ...c, aRendir: c.recaudacion - c.comprasNoRend - c.compraProvPagado - c.rendicion,
     })).sort((a, b) => b.aRendir - a.aRendir);
+    // Caja mensual con saldo arrastrado: saldo inicial (del mes anterior) + recaudado − gastos − rendido.
+    {
+      let saldo = 0;
+      efectivo.porMes = Object.values(porMes).filter((m) => m.mes !== "sin-fecha").sort((a, b) => a.mes.localeCompare(b.mes)).map((m) => {
+        const inicial = saldo;
+        const neto = m.recaudacion - m.comprasNoRend - m.compraProvPagado - m.rendicion;
+        saldo = inicial + neto;
+        return { ...m, inicial, neto, final: saldo };
+      });
+      const sf = porMes["sin-fecha"];
+      if (sf) efectivo.sinFecha = sf.recaudacion - sf.comprasNoRend - sf.compraProvPagado - sf.rendicion;
+    }
     provPendiente.proveedores.sort((a, b) => b.monto - a.monto);
     provResumen = { generado: generadoProv, pagado: pagadoProvTotal, pendiente: provPendiente.total };
     costo.porDia = Object.values(diasCosto).sort((a, b) => a.dia.localeCompare(b.dia));
@@ -10451,6 +10476,14 @@ code { background:#eef1f7; padding:1px 5px; border-radius:5px; font-size:13px; }
 .aq-efch-p em { font-style:normal; font-size:11px; color:#6b7a90; }
 .aq-efch-p.vacio { justify-content:center; font-size:13px; color:#6b7a90; }
 .aq-efch strong.neg { color:#d63b3a; }
+.aq-efch-mes { margin-top:12px; overflow-x:auto; }
+.aq-efch-mes table { width:100%; border-collapse:collapse; font-size:12.5px; }
+.aq-efch-mes th { text-align:right; color:#6b7a90; font-weight:600; padding:6px 8px; border-bottom:1px solid #dbe6f3; white-space:nowrap; }
+.aq-efch-mes td { text-align:right; padding:6px 8px; border-bottom:1px solid #eef3f9; color:#1f2d6b; white-space:nowrap; }
+.aq-efch-mes th:first-child, .aq-efch-mes td:first-child { text-align:left; }
+.aq-efch-mes td.pos { color:#0F6E56; }
+.aq-efch-mes td.neg { color:#b4483a; }
+.aq-efch-mes strong { color:#185FA5; }
 .aq-efch-total strong.neg { color:#ffd7d6; }
 .aq-money-card span { display:block; font-size:12px; margin-bottom:2px; }
 .aq-money-card strong { font-family:'Fraunces',serif; font-size:28px; line-height:1; }
@@ -10929,12 +10962,13 @@ html, body { overflow-x:hidden; }
 function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
   const ef = caja?.efectivo;
   const personas = (ef?.choferes || []).filter((c) => Math.round(c.aRendir) !== 0);
+  const meses = [...(ef?.porMes || [])].reverse().slice(0, 6);
   return (
     <div className="aq-efch">
       <div className="aq-efch-cab">
         <div>
           <span className="aq-efch-tit">💵 Efectivo en poder de los choferes</span>
-          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones</span>
+          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones · el saldo de cada mes pasa al siguiente</span>
         </div>
         <div className="aq-efch-btns">
           <button className="aq-btn-sec" onClick={onActualizar} disabled={cargando}>{cargando ? "Calculando…" : "↻ Actualizar"}</button>
@@ -10956,6 +10990,28 @@ function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
               <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
             </div>
           ))}
+        </div>
+      )}
+      {meses.length > 0 && (
+        <div className="aq-efch-mes">
+          <table>
+            <thead>
+              <tr><th>Mes</th><th>Saldo inicial</th><th>Recaudado</th><th>Compras</th><th>Prov. pagado</th><th>Rendido</th><th>Saldo final</th></tr>
+            </thead>
+            <tbody>
+              {meses.map((m) => (
+                <tr key={m.mes}>
+                  <td>{etiquetaMes(m.mes)}</td>
+                  <td>{CLP(m.inicial)}</td>
+                  <td className="pos">+{CLP(m.recaudacion)}</td>
+                  <td className="neg">−{CLP(m.comprasNoRend)}</td>
+                  <td className="neg">−{CLP(m.compraProvPagado)}</td>
+                  <td className="neg">−{CLP(m.rendicion)}</td>
+                  <td><strong className={m.final < 0 ? "neg" : ""}>{CLP(m.final)}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
