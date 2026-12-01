@@ -1226,7 +1226,17 @@ export default function App() {
   const [cajaMes, setCajaMes] = useState(null);     // {efectivo, provPendiente, provResumen, costo}
   const [popCosto, setPopCosto] = useState(false);  // pop-up de detalle de costo
   // Fuente de la caja para los pop-ups: gerencial usa su panel; admin/operador el dashboard.
-  const cajaView = rol === "gerencial" ? ger : cajaMes;
+  // Efectivo en poder de los choferes "hoy" (saldo acumulado a la fecha), para mostrarlo
+  // en Compras y Pagos proveedor. Va aparte de cajaMes porque el panel puede estar viendo otro mes.
+  const [cajaHoy, setCajaHoy] = useState(null);
+  const [cargandoCajaHoy, setCargandoCajaHoy] = useState(false);
+  async function cargarCajaHoy() {
+    setCargandoCajaHoy(true);
+    try { setCajaHoy(await calcularCajaMes(new Date().toISOString().slice(0, 7))); } catch { setCajaHoy(null); }
+    finally { setCargandoCajaHoy(false); }
+  }
+  const enVistaCaja = vista === "compras" || vista === "deudasprov";
+  const cajaView = rol === "gerencial" ? ger : (enVistaCaja && cajaHoy ? cajaHoy : cajaMes);
 
   // Agregar email faltante al cliente desde el formulario
   const [emailNuevo, setEmailNuevo] = useState("");
@@ -2581,6 +2591,7 @@ export default function App() {
     // base de datos: se usa el botón "↻ Actualizar" cuando quieras datos frescos.
     if ((rol === "admin" || rol === "operador" || puedeFine) && vista === "deudasprov" && session && deudasProv === null) cargarDeudasProv();
     if (puedeFine && vista === "deudasprov" && session && fineDesp === null) cargarFine();
+    if ((rol === "admin" || rol === "operador") && (vista === "deudasprov" || vista === "compras") && session && cajaHoy === null && !cargandoCajaHoy) cargarCajaHoy();
     if ((rol === "admin" || rol === "operador") && vista === "cotizaciones" && session && !cotizCargado) cargarCotizaciones();
     if ((rol === "admin" || rol === "operador") && vista === "facturas" && session && facturasPend === null) cargarFacturasPend();
     // Si llegó una factura inmediata nueva desde la última carga, refrescamos Facturas al entrar.
@@ -7047,6 +7058,11 @@ export default function App() {
 
         {/* ===================== PAGOS A PROVEEDOR (admin/operador) ===================== */}
         {credsListas && vista === "deudasprov" && (rol === "admin" || rol === "operador") && (
+          <section className="aq-efch-wrap">
+            <EfectivoChoferes caja={cajaHoy} cargando={cargandoCajaHoy} onActualizar={cargarCajaHoy} onDetalle={() => setPopEfectivo(true)} CLP={CLP} />
+          </section>
+        )}
+        {credsListas && vista === "deudasprov" && (rol === "admin" || rol === "operador") && (
           <section className="aq-card">
             <div className="aq-modal-head" style={{ marginBottom: 8 }}>
               <div>
@@ -7666,6 +7682,9 @@ export default function App() {
           />
         )}
 
+        {credsListas && vista === "compras" && (rol === "admin" || rol === "operador") && (
+          <section className="aq-efch-wrap"><EfectivoChoferes caja={cajaHoy} cargando={cargandoCajaHoy} onActualizar={cargarCajaHoy} onDetalle={() => setPopEfectivo(true)} CLP={CLP} /></section>
+        )}
         {credsListas && vista === "compras" && (
           <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
         )}
@@ -10415,6 +10434,24 @@ code { background:#eef1f7; padding:1px 5px; border-radius:5px; font-size:13px; }
 /* Tarjetas de monto */
 .aq-money { display:grid; grid-template-columns:2fr 1fr; gap:10px; margin-top:10px; }
 .aq-money-card { border-radius:14px; padding:16px 18px; }
+.aq-efch-wrap { display:block; }
+.aq-efch { background:#fff; border:1px solid #dbe6f3; border-left:5px solid #185FA5; border-radius:14px; padding:14px 18px; }
+.aq-efch-cab { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap; }
+.aq-efch-tit { display:block; font-weight:800; color:#1f2d6b; font-size:15px; }
+.aq-efch-sub { display:block; font-size:12px; color:#6b7a90; margin-top:2px; }
+.aq-efch-btns { display:flex; gap:6px; flex-wrap:wrap; }
+.aq-efch-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:10px; margin-top:12px; }
+.aq-efch-total, .aq-efch-p { border-radius:12px; padding:10px 14px; display:flex; flex-direction:column; gap:2px; }
+.aq-efch-total { background:#185FA5; color:#fff; }
+.aq-efch-total span { font-size:12px; opacity:.9; }
+.aq-efch-total strong { font-size:24px; font-weight:900; }
+.aq-efch-p { background:#f3f8fe; border:1px solid #dbe6f3; color:#1f2d6b; }
+.aq-efch-p span { font-size:13px; font-weight:700; }
+.aq-efch-p strong { font-size:20px; font-weight:900; color:#185FA5; }
+.aq-efch-p em { font-style:normal; font-size:11px; color:#6b7a90; }
+.aq-efch-p.vacio { justify-content:center; font-size:13px; color:#6b7a90; }
+.aq-efch strong.neg { color:#d63b3a; }
+.aq-efch-total strong.neg { color:#ffd7d6; }
 .aq-money-card span { display:block; font-size:12px; margin-bottom:2px; }
 .aq-money-card strong { font-family:'Fraunces',serif; font-size:28px; line-height:1; }
 .aq-money-card.navy { background:var(--navy); }
@@ -10836,6 +10873,45 @@ input:disabled { background:#f1f3f8; color:var(--muted); cursor:not-allowed; }
 .aq-nav-alert { display:inline-block; margin-left:6px; background:var(--bad); color:#fff; font-size:10px; font-weight:700;
   padding:1px 6px; border-radius:20px; vertical-align:2px; }
 .aq-nav button.on .aq-nav-alert { background:var(--bad); color:#fff; }
+
+/* Efectivo en poder de los choferes (saldo a la fecha): recaudado en efectivo − compras
+   pagadas en ruta − compras a proveedor pagadas − rendiciones entregadas. Mismo cálculo
+   que "Efectivo libre / a Rendir" del Panel, mostrado por persona. */
+function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
+  const ef = caja?.efectivo;
+  const personas = (ef?.choferes || []).filter((c) => Math.round(c.aRendir) !== 0);
+  return (
+    <div className="aq-efch">
+      <div className="aq-efch-cab">
+        <div>
+          <span className="aq-efch-tit">💵 Efectivo en poder de los choferes</span>
+          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones</span>
+        </div>
+        <div className="aq-efch-btns">
+          <button className="aq-btn-sec" onClick={onActualizar} disabled={cargando}>{cargando ? "Calculando…" : "↻ Actualizar"}</button>
+          {ef && <button className="aq-btn-sec" onClick={onDetalle}>Ver desglose</button>}
+        </div>
+      </div>
+      {!ef && <p className="aq-muted" style={{ margin: "8px 0 0" }}>{cargando ? "Calculando efectivo…" : "Sin datos de caja."}</p>}
+      {ef && (
+        <div className="aq-efch-grid">
+          <div className="aq-efch-total">
+            <span>Total en poder</span>
+            <strong className={ef.aRendir < 0 ? "neg" : ""}>{CLP(ef.aRendir)}</strong>
+          </div>
+          {personas.length === 0 && <div className="aq-efch-p vacio">Nadie tiene efectivo pendiente de rendir.</div>}
+          {personas.map((c) => (
+            <div className="aq-efch-p" key={c.chofer}>
+              <span>👤 {c.chofer}</span>
+              <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
+              <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /* Tarjetas de alerta de gestión en el dashboard de Inicio (motivan a resolver pendientes) */
 .aq-gestion-alerts { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px,1fr)); gap:10px; margin-top:10px; }
