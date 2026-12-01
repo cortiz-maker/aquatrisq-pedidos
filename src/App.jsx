@@ -6050,7 +6050,21 @@ export default function App() {
         </div>
       )}
 
-      {esOrbital && vista !== "hub" && <BarraCompacta titulo={TITULOS_VISTA[vista] || ""} onInicio={() => setVista("hub")} />}
+      {esOrbital && vista !== "hub" && (
+        <BarraCompacta
+          titulo={TITULOS_VISTA[vista] || ""}
+          onInicio={() => setVista("hub")}
+          vista={vista}
+          onIr={irDesdeHub}
+          avisos={{
+            facturas: factPendGuias.size,
+            boletas: boletasPendLista.length,
+            sumup: sumupPorValidar.length,
+            cobranzas: cobResumen.pendCount,
+            bidones: bidonesPend ? bidonesPend.filter((b) => !b.bidones_retirados_en).reduce((s, b) => s + b.cantidad, 0) : 0,
+          }}
+        />
+      )}
       {!esOrbital && (
       <header className="aq-header">
         <div className="aq-brand">

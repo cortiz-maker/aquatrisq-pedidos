@@ -325,14 +325,34 @@ export function BotonNuevoPedido({ onClick }) {
 }
 
 // Barra compacta para las secciones cuando se usa el diseño nuevo.
-export function BarraCompacta({ titulo, onInicio }) {
+// Además del botón Inicio, muestra el menú de secciones (mismo orden que la órbita)
+// para saltar de una a otra sin volver al inicio. Se desplaza hacia el lado si no cabe.
+export function BarraCompacta({ titulo, onInicio, vista, onIr, avisos = {} }) {
+  const items = [...ORBITA, ...MAS];
+  const activo = useRef(null);
+  useEffect(() => { activo.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, [vista]);
   return (
     <div className="or-barra">
       <style>{cssBarra}</style>
-      <button onClick={onInicio} aria-label="Volver al inicio">
+      <button className="or-barra-ini" onClick={onInicio} aria-label="Volver al inicio">
         <img src="/logo-aquatrisq.png" alt="" width="28" height="28" /> <span>Inicio</span>
       </button>
-      <strong>{titulo}</strong>
+      {onIr ? (
+        <nav className="or-barra-nav" aria-label="Secciones">
+          {items.map((o) => {
+            const n = o.badge ? avisos[o.badge] || 0 : 0;
+            const on = o.v === vista;
+            return (
+              <button key={o.v} ref={on ? activo : null} className={"or-barra-it" + (on ? " on" : "")} aria-current={on ? "page" : undefined} onClick={() => onIr(o.v)}>
+                {o.l}
+                {n > 0 && <span className="or-barra-badge">{n}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      ) : (
+        <strong>{titulo}</strong>
+      )}
     </div>
   );
 }
@@ -491,7 +511,15 @@ const cssFab = `
 `;
 const cssBarra = `
 .or-barra { display:flex; align-items:center; gap:12px; padding:10px 14px; background:#fff; border-bottom:1px solid #e3ecf7; position:sticky; top:0; z-index:40; }
-.or-barra button { display:flex; align-items:center; gap:6px; background:#f3f8fe; border:1px solid #dbe6f3; border-radius:18px; padding:4px 10px 4px 4px; font:inherit; font-size:13px; color:#1f2d6b; cursor:pointer; }
+.or-barra button { font:inherit; cursor:pointer; }
+.or-barra-ini { flex:0 0 auto; display:flex; align-items:center; gap:6px; background:#f3f8fe; border:1px solid #dbe6f3; border-radius:18px; padding:4px 10px 4px 4px; font-size:13px; color:#1f2d6b; }
 .or-barra img { border-radius:50%; }
 .or-barra strong { color:#1f2d6b; font-size:16px; }
+.or-barra-nav { flex:1 1 auto; min-width:0; display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+.or-barra-nav::-webkit-scrollbar { display:none; }
+.or-barra-it { position:relative; flex:0 0 auto; display:flex; align-items:center; gap:5px; background:none; border:1px solid transparent; border-radius:16px; padding:6px 12px; font-size:13px; font-weight:600; color:#4a5878; white-space:nowrap; transition:background .15s, color .15s; }
+.or-barra-it:hover { background:#f3f8fe; color:#1f2d6b; }
+.or-barra-it.on { background:#185FA5; border-color:#185FA5; color:#fff; font-weight:700; }
+.or-barra-badge { background:#e0453f; color:#fff; font-size:10px; font-weight:700; border-radius:9px; padding:0 5px; line-height:16px; min-width:16px; text-align:center; }
+.or-barra-it.on .or-barra-badge { background:#fff; color:#185FA5; }
 `;
