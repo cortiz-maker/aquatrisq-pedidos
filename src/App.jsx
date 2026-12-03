@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
 import Compras from "./Compras.jsx";
+import { PlanFactura, PlanClienteFicha } from "./PlanPrepago.jsx";
 import Asistente, { asistenteHabilitado } from "./Asistente.jsx";
 import InicioOrbital, { BotonNuevoPedido, BarraCompacta } from "./InicioOrbital.jsx";
 
@@ -9278,6 +9279,9 @@ export default function App() {
                     </div>
                     {okCli && <div className={"aq-result " + (okCli.startsWith("Error") ? "bad" : "ok")}>{okCli}</div>}
 
+                    {/* Plan prepago del cliente: consumo, factura (ver / descargar / enviar) y pedidos del plan */}
+                    {!cliEdit._nuevo && <PlanClienteFicha key={cliEdit.id} clienteId={cliEdit.id} clienteEmail={cliEdit.email} rol={rol} />}
+
                     {/* Historial de pedidos del cliente */}
                     {errorHist && <div className="aq-result bad" style={{ marginTop: 12 }}>{errorHist}</div>}
                     {histPedidos !== null && (
@@ -9993,6 +9997,14 @@ export default function App() {
                       {planPrepago.fecha_vencimiento ? ` · vence ${fechaCLTexto(planPrepago.fecha_vencimiento)}` : ""}
                       {" · "}fuera del plan: ${planInfo.precioExc.toLocaleString("es-CL")} por recarga
                     </p>
+                    <PlanFactura
+                      key={planPrepago.id}
+                      plan={planPrepago}
+                      cat={planPrepago.cat}
+                      rol={rol}
+                      clienteEmail={cliente?.email}
+                      onActualizado={(patch) => setPlanPrepago((x) => (x ? { ...x, ...patch } : x))}
+                    />
                     {planInfo.bloqueo ? (
                       <div className="aq-plan-alerta">
                         <p><strong>{planInfo.bloqueo}</strong> Este pedido no usa el plan: las recargas se cobran a ${planInfo.precioExc.toLocaleString("es-CL")}.</p>
@@ -10477,6 +10489,20 @@ input:focus, select:focus, textarea:focus { outline:2px solid var(--blue); outli
 .aq-plan-alerta { background:#fff6e5; border:1px solid #f0c36d; border-radius:10px; padding:10px 12px; }
 .aq-plan-alerta p { color:#7a4b00; }
 .aq-plan-off { border-color:#f0c36d; }
+.aq-plan-fact { background:#fff; border:1px solid #d6e4f2; border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+.aq-plan-fact-row { display:flex; gap:10px; align-items:flex-start; }
+.aq-plan-fact-ico { font-size:20px; line-height:1.2; }
+.aq-plan-fact-row strong { display:block; color:var(--navy, #1B2F6E); font-size:15px; }
+.aq-plan-fact-sub { display:block; font-size:12.5px; color:#5b7490; }
+.aq-plan-fact-acts { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; align-items:center; }
+.aq-plan-fact-form { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:8px; }
+.aq-plan-fact-form label { display:flex; flex-direction:column; font-size:12px; color:#5b7490; gap:3px; }
+.aq-plan-fact-file, .aq-plan-fact-form .aq-plan-fact-acts { grid-column:1 / -1; }
+.aq-plan-ficha { border:1px solid var(--blue, #1d6fd8); border-radius:12px; padding:14px; margin-top:14px; }
+.aq-plan-peds { margin-top:6px; font-size:13px; }
+.aq-plan-peds strong { display:block; color:var(--navy, #1B2F6E); margin-bottom:4px; }
+.aq-plan-ped { display:grid; grid-template-columns:1fr 1.3fr 1fr; gap:6px; padding:5px 0; border-bottom:1px solid #e3ecf5; }
+@media (max-width:600px){ .aq-plan-fact-form { grid-template-columns:1fr; } }
 .aq-plan-ok { background:#eaf3ff; border-left:4px solid var(--blue, #1d6fd8); padding:8px 12px; border-radius:6px; font-size:14px; }
 @media (max-width:600px){ .aq-plan-nums { grid-template-columns:1fr 1fr 1fr; } .aq-plan-nums b { font-size:15px; } }
 .aq-check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
