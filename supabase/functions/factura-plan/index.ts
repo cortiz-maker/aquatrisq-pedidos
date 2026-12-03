@@ -14,6 +14,10 @@
 //  - condiciones : CONTRATO / CONDICIONES DEL PLAN, al contratarlo (sin PDF). Deja claras
 //                  desde el inicio las mismas reglas que aplica el sistema.
 // Permisos: admin, operador y gerencial.
+// PRUEBA: { plan_id, accion, prueba: true } va solo a correo_prueba (+ cc_prueba) con
+// [PRUEBA] en el asunto y NO marca nada como enviado. Si la factura aún no está cargada,
+// la prueba de factura sale sin adjunto, como vista previa. También se puede llamar
+// internamente con el header x-aviso-token (trigger_token de aviso_factura_config).
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -192,14 +196,22 @@ function buildHtml(plan: any, cat: any, c: any, cfg: any, total: number) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
-    // 1) Usuario y rol
-    const auth = req.headers.get("Authorization") || "";
-    const ur = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SERVICE_ROLE_KEY, Authorization: auth } });
-    if (!ur.ok) return json({ ok: false, error: "Sesión no válida. Vuelve a iniciar sesión." }, 401);
-    const user = await ur.json();
-    const perfil = (await sb(`perfiles?id=eq.${user.id}&select=nombre,rol,activo`))?.[0];
-    if (!perfil || perfil.activo === false || !["admin", "operador", "gerencial"].includes(perfil.rol)) {
-      return json({ ok: false, error: "Tu usuario no tiene permiso para enviar facturas." }, 403);
+    // 1) Usuario y rol (o llamada interna con el token de avisos)
+    const tokenInterno = req.headers.get("x-aviso-token") || "";
+    let interno = false;
+    if (tokenInterno) {
+      const t = (await sb("aviso_factura_config?id=eq.1&select=trigger_token"))?.[0]?.trigger_token;
+      interno = !!t && t === tokenInterno;
+      if (!interno) return json({ ok: false, error: "no autorizado" }, 401);
+    } else {
+      const auth = req.headers.get("Authorization") || "";
+      const ur = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers: { apikey: SERVICE_ROLE_KEY, Authorization: auth } });
+      if (!ur.ok) return json({ ok: false, error: "Sesión no válida. Vuelve a iniciar sesión." }, 401);
+      const user = await ur.json();
+      const perfil = (await sb(`perfiles?id=eq.${user.id}&select=nombre,rol,activo`))?.[0];
+      if (!perfil || perfil.activo === false || !["admin", "operador", "gerencial"].includes(perfil.rol)) {
+        return json({ ok: false, error: "Tu usuario no tiene permiso para enviar facturas." }, 403);
+      }
     }
 
     // 2) Plan, catálogo, cliente y configuración de correo
@@ -207,27 +219,32 @@ Deno.serve(async (req) => {
     const planId = String(body.plan_id || "");
     if (!planId) return json({ ok: false, error: "Falta el plan." }, 400);
     const accion = body.accion === "condiciones" ? "condiciones" : "factura";
+    const prueba = !!body.prueba;
     const plan = (await sb(`planes_contratados?id=eq.${planId}&select=*`))?.[0];
     if (!plan) return json({ ok: false, error: "El plan no existe." }, 404);
-    if (accion === "factura" && (!plan.nro_factura || !plan.factura_url)) return json({ ok: false, error: "El plan aún no tiene la factura cargada (N° y PDF)." }, 400);
+    const sinFactura = !plan.nro_factura || !plan.factura_url;
+    if (prueba && sinFactura) plan.nro_factura = plan.nro_factura || "(por emitir)";
+    if (accion === "factura" && sinFactura && !prueba) return json({ ok: false, error: "El plan aún no tiene la factura cargada (N° y PDF)." }, 400);
     const [cats, clis, cfgs] = await Promise.all([
       sb(`planes_catalogo?codigo=eq.${encodeURIComponent(plan.plan_codigo)}&select=*`),
       sb(`clientes?id=eq.${plan.cliente_id}&select=id,nombre,razon_social,rut,email`),
-      sb("aviso_factura_config?id=eq.1&select=relay_url,relay_token,reply_to,link_pago,cc"),
+      sb("aviso_factura_config?id=eq.1&select=relay_url,relay_token,reply_to,link_pago,cc,correo_prueba,cc_prueba"),
     ]);
     const cat = cats?.[0] || {};
     const c = clis?.[0] || {};
     const cfg = cfgs?.[0];
     if (!cfg?.relay_url) return json({ ok: false, error: "Falta la configuración de correo." }, 500);
 
-    const destino = String(body.para || c.email || "").trim();
+    const destinoCliente = String(body.para || c.email || "").trim();
+    const destino = prueba ? String(cfg.correo_prueba || "").trim() : destinoCliente;
+    const tagPrueba = prueba ? `🧪 [PRUEBA · NO ENVIADO AL CLIENTE${emailOk(destinoCliente) ? ` · iría a ${destinoCliente}` : ""}] ` : "";
     if (!emailOk(destino)) return json({ ok: false, error: "El cliente no tiene un correo válido. Regístralo en su ficha o indícalo al enviar." }, 400);
     const total = Number(plan.factura_monto) || (Number(cat.precio_unitario) || 0) * (Number(plan.unidades_compradas) || 0);
 
     // 3a) Contrato / condiciones del plan (sin adjunto)
     if (accion === "condiciones") {
-      const ccC = (cfg.cc || []).filter(emailOk);
-      const asuntoC = `Aquatrisq · Contrato Plan Prepago${cat.vigencia_meses ? " " + cat.vigencia_meses + " meses" : ""} · condiciones del plan · ${nombreCliente(c)}`;
+      const ccC = ((prueba ? cfg.cc_prueba : cfg.cc) || []).filter(emailOk);
+      const asuntoC = `${tagPrueba}Aquatrisq · Contrato Plan Prepago${cat.vigencia_meses ? " " + cat.vigencia_meses + " meses" : ""} · condiciones del plan · ${nombreCliente(c)}`;
       const rc = await fetch(cfg.relay_url, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-relay-token": cfg.relay_token },
@@ -236,34 +253,37 @@ Deno.serve(async (req) => {
       const oc = await rc.json().catch(() => ({}));
       if (!rc.ok || !oc.ok) return json({ ok: false, error: `No se pudo enviar el correo: ${oc.error || rc.status}` }, 502);
       const en = new Date().toISOString();
-      await sb(`planes_contratados?id=eq.${planId}`, { method: "PATCH", body: JSON.stringify({ condiciones_enviadas_en: en, condiciones_enviadas_a: [destino], updated_at: en }) });
-      return json({ ok: true, accion, para: destino, cc: ccC, enviada_en: en });
+      if (!prueba) await sb(`planes_contratados?id=eq.${planId}`, { method: "PATCH", body: JSON.stringify({ condiciones_enviadas_en: en, condiciones_enviadas_a: [destino], updated_at: en }) });
+      return json({ ok: true, accion, prueba, para: destino, cc: ccC, enviada_en: en });
     }
 
     // 3) PDF y envío
-    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${encodeURI(plan.factura_url)}`, {
-      headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` },
-    });
-    if (!r.ok) return json({ ok: false, error: `No se pudo leer el PDF de la factura (${r.status}).` }, 500);
-    const pdf = b64(new Uint8Array(await r.arrayBuffer()));
+    const adjuntos: { filename: string; content: string }[] = [];
+    if (!sinFactura) {
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${encodeURI(plan.factura_url)}`, {
+        headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` },
+      });
+      if (!r.ok) return json({ ok: false, error: `No se pudo leer el PDF de la factura (${r.status}).` }, 500);
+      adjuntos.push({ filename: `Factura_${plan.nro_factura}_Aquatrisq.pdf`, content: b64(new Uint8Array(await r.arrayBuffer())) });
+    }
 
-    const cc = (cfg.cc || []).filter(emailOk);
-    const asunto = `Aquatrisq · Factura N° ${plan.nro_factura} · Plan Prepago${cat.vigencia_meses ? " " + cat.vigencia_meses + " meses" : ""} · ${clp(total)}`;
+    const cc = ((prueba ? cfg.cc_prueba : cfg.cc) || []).filter(emailOk);
+    const asunto = `${tagPrueba}Aquatrisq · Factura N° ${plan.nro_factura} · Plan Prepago${cat.vigencia_meses ? " " + cat.vigencia_meses + " meses" : ""} · ${clp(total)}`;
     const res = await fetch(cfg.relay_url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-relay-token": cfg.relay_token },
       body: JSON.stringify({
         to: [destino], cc, reply_to: [cfg.reply_to], subject: asunto,
         html: buildHtml(plan, cat, c, cfg, total),
-        attachments: [{ filename: `Factura_${plan.nro_factura}_Aquatrisq.pdf`, content: pdf }],
+        ...(adjuntos.length ? { attachments: adjuntos } : {}),
       }),
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok || !out.ok) return json({ ok: false, error: `No se pudo enviar el correo: ${out.error || res.status}` }, 502);
 
     const enviadaEn = new Date().toISOString();
-    await sb(`planes_contratados?id=eq.${planId}`, { method: "PATCH", body: JSON.stringify({ factura_enviada_en: enviadaEn, factura_enviada_a: [destino], updated_at: enviadaEn }) });
-    return json({ ok: true, para: destino, cc, enviada_en: enviadaEn });
+    if (!prueba) await sb(`planes_contratados?id=eq.${planId}`, { method: "PATCH", body: JSON.stringify({ factura_enviada_en: enviadaEn, factura_enviada_a: [destino], updated_at: enviadaEn }) });
+    return json({ ok: true, accion, prueba, para: destino, cc, enviada_en: enviadaEn });
   } catch (e) {
     console.error("factura-plan:", e);
     return json({ ok: false, error: String(e) }, 500);
