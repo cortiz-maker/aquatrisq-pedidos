@@ -14,6 +14,7 @@ const ORBITA = [
   { v: "sumup", l: "SumUp", ic: "card", c: "#3B6D11", badge: "sumup", g: ["#a3e635", "#4d9a0f"], t: ["#7cf0b0", "#14b88a"] },
   { v: "cotizaciones", l: "Cotizaciones", ic: "quote", c: "#0e7490", g: ["#22d3ee", "#0e7490"], t: ["#5ae8f5", "#0b8fb0"] },
   { v: "compras", l: "Compras", ic: "cart", c: "#993556", g: ["#f472b6", "#db2777"], t: ["#5ad1ff", "#2a8ce8"] },
+  { v: "planes", l: "Planes", ic: "plan", c: "#1d4fb8", g: ["#60a5fa", "#1d4ed8"], t: ["#5ad1ff", "#1d6fd8"] },
   { v: "deudasprov", l: "Proveedores", ic: "store", c: "#534AB7", g: ["#a78bfa", "#6d28d9"], t: ["#6fb8ff", "#3a6fe0"] },
   { v: "inicio", l: "Panel", ic: "chart", c: "#185FA5", g: ["#55c8ff", "#1a6ce0"], t: ["#2fe0d0", "#0798b8"] },
 ];
@@ -34,6 +35,7 @@ const ICONOS = {
   card: "M3 6h18v12H3zM3 10h18M7 15h4",
   quote: "M7 3h7l5 5v13H7zM14 3v5h5M10 12h6M10 16h4M10 9h2",
   store: "M4 9l1.5-5h13L20 9M4 9v11h16V9M4 9h16M9 20v-6h6v6",
+  plan: "M5 4h14v16H5zM9 9l2 2 4-4M9 15h6",
 };
 const fmtCLP = (v) => "$" + Math.round(v).toLocaleString("es-CL");
 function Icono({ n }) {

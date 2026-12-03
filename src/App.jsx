@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
 import Compras from "./Compras.jsx";
-import { PlanFactura, PlanClienteFicha } from "./PlanPrepago.jsx";
+import Planes, { PlanFactura, PlanClienteFicha } from "./PlanPrepago.jsx";
 import Asistente, { asistenteHabilitado } from "./Asistente.jsx";
 import InicioOrbital, { BotonNuevoPedido, BarraCompacta } from "./InicioOrbital.jsx";
 
@@ -1175,7 +1175,7 @@ export default function App() {
   const [resultado, setResultado] = useState(null); // { ok, guia, sync, msg }
 
   // Navegación entre vistas: inicio (dashboard) | nuevo | mantenedor | confirmacion
-  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras", "hub"];
+  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras", "hub", "planes"];
   const [vista, setVista] = useState(() => {
     try {
       const guardada = sessionStorage.getItem("aq_vista");
@@ -6209,6 +6209,9 @@ export default function App() {
               <button className={vista === "cobranzas" ? "on" : ""} onClick={abrirCobranzas}>Cobranzas</button>
             )}
             <button className={vista === "compras" ? "on" : ""} onClick={() => setVista("compras")}>Compras</button>
+            {rol !== "distribuidor" && (
+              <button className={vista === "planes" ? "on" : ""} onClick={() => setVista("planes")}>Planes</button>
+            )}
             {(rol === "admin" || rol === "operador" || puedeFine) && (
               <button className={vista === "deudasprov" ? "on" : ""} onClick={() => setVista("deudasprov")}>{rol === "gerencial" ? "Proveedores · Fine" : "Pagos proveedor"}</button>
             )}
@@ -7789,6 +7792,9 @@ export default function App() {
 
         {credsListas && vista === "compras" && (rol === "admin" || rol === "operador") && (
           <section className="aq-efch-wrap"><EfectivoChoferes caja={cajaHoy} cargando={cargandoCajaHoy} onActualizar={cargarCajaHoy} onDetalle={() => setPopEfectivo(true)} CLP={CLP} /></section>
+        )}
+        {credsListas && vista === "planes" && rol !== "distribuidor" && (
+          <Planes rol={rol} />
         )}
         {credsListas && vista === "compras" && (
           <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
@@ -10503,6 +10509,45 @@ input:focus, select:focus, textarea:focus { outline:2px solid var(--blue); outli
 .aq-plan-peds strong { display:block; color:var(--navy, #1B2F6E); margin-bottom:4px; }
 .aq-plan-ped { display:grid; grid-template-columns:1fr 1.3fr 1fr; gap:6px; padding:5px 0; border-bottom:1px solid #e3ecf5; }
 @media (max-width:600px){ .aq-plan-fact-form { grid-template-columns:1fr; } }
+.aq-planes-cat { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.aq-planes-cat-it { background:#f3f8fc; border:1px solid #d6e4f2; border-radius:10px; padding:10px 12px; font-size:12.5px; color:#5b7490; display:flex; flex-direction:column; gap:3px; }
+.aq-planes-cat-it strong { color:var(--navy, #1B2F6E); font-size:14px; }
+.aq-planes-filtro { display:flex; gap:6px; margin:6px 0 10px; }
+.aq-planes-filtro button { border:1px solid #c9d9ea; background:#fff; border-radius:999px; padding:5px 14px; font-size:13px; cursor:pointer; }
+.aq-planes-filtro button.on { background:var(--blue, #1d6fd8); color:#fff; border-color:var(--blue, #1d6fd8); }
+.aq-planes-it { border:1px solid #d6e4f2; border-radius:12px; margin-bottom:8px; background:#fff; }
+.aq-planes-it.open { border-color:var(--blue, #1d6fd8); }
+.aq-planes-it-head { width:100%; display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; padding:10px 12px; background:none; border:0; text-align:left; cursor:pointer; }
+.aq-planes-it-head strong { display:block; color:var(--navy, #1B2F6E); font-size:15px; }
+.aq-planes-it-head span { font-size:12.5px; color:#5b7490; }
+.aq-planes-it-nums { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+.aq-planes-it-nums b { color:var(--navy, #1B2F6E); font-size:14px; }
+.aq-planes-est { padding:2px 9px; border-radius:999px; font-weight:700; font-size:11.5px !important; text-transform:capitalize; background:#e3f6ec; color:#0f7a45 !important; }
+.aq-planes-est.agotado, .aq-planes-est.vencido { background:#fff1dd; color:#9a5b00 !important; }
+.aq-planes-fac { padding:2px 9px; border-radius:999px; font-size:11.5px !important; font-weight:700; }
+.aq-planes-fac.ok { background:#e6f0ff; color:#1d4fb8 !important; }
+.aq-planes-fac.warn { background:#fff6e5; color:#9a5b00 !important; }
+.aq-planes-fac.pend { background:#ffe9ec; color:#b4233c !important; }
+.aq-planes-it-body { padding:0 12px 12px; }
+.aq-planes-form { border:2px solid var(--blue, #1d6fd8); border-radius:12px; padding:14px; margin-bottom:14px; background:#f7fbff; display:flex; flex-direction:column; gap:6px; }
+.aq-planes-form h3 { margin:0 0 4px; color:var(--navy, #1B2F6E); }
+.aq-planes-form label { font-size:12.5px; color:#5b7490; display:flex; flex-direction:column; gap:3px; }
+.aq-planes-res { border:1px solid #d6e4f2; border-radius:10px; background:#fff; max-height:260px; overflow:auto; }
+.aq-planes-res button { display:flex; justify-content:space-between; width:100%; padding:8px 10px; border:0; border-bottom:1px solid #eef3f8; background:none; cursor:pointer; text-align:left; gap:8px; }
+.aq-planes-res button:hover { background:#eef5ff; }
+.aq-planes-res span { color:#5b7490; font-size:12.5px; }
+.aq-planes-cli { display:flex; justify-content:space-between; align-items:center; background:#fff; border:1px solid #d6e4f2; border-radius:10px; padding:8px 10px; }
+.aq-planes-cli strong { display:block; color:var(--navy, #1B2F6E); }
+.aq-planes-cli span { font-size:12.5px; color:#5b7490; }
+.aq-planes-opc { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.aq-planes-opc button { border:1px solid #c9d9ea; background:#fff; border-radius:10px; padding:10px; cursor:pointer; display:flex; flex-direction:column; gap:2px; }
+.aq-planes-opc button.on { border:2px solid var(--blue, #1d6fd8); background:#eaf3ff; }
+.aq-planes-opc strong { color:var(--navy, #1B2F6E); }
+.aq-planes-opc span { font-size:12px; color:#5b7490; }
+.aq-planes-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:end; margin-top:6px; }
+.aq-planes-resumen { display:flex; flex-direction:column; font-size:13px; color:#5b7490; }
+.aq-planes-resumen b { color:var(--navy, #1B2F6E); }
+@media (max-width:600px){ .aq-planes-cat, .aq-planes-opc, .aq-planes-grid { grid-template-columns:1fr; } }
 .aq-plan-ok { background:#eaf3ff; border-left:4px solid var(--blue, #1d6fd8); padding:8px 12px; border-radius:6px; font-size:14px; }
 @media (max-width:600px){ .aq-plan-nums { grid-template-columns:1fr 1fr 1fr; } .aq-plan-nums b { font-size:15px; } }
 .aq-check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }

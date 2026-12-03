@@ -216,3 +216,253 @@ export function PlanClienteFicha({ clienteId, clienteEmail, rol }) {
     </section>
   );
 }
+
+// ── Sección "Planes" (dic 2026) ─────────────────────────────────────────
+// Lugar único para contratar un plan a un cliente (buscar cliente → elegir plan →
+// fecha de la factura), ver todos los planes con su consumo y gestionar su factura.
+// El consumo se hace desde Nuevo pedido, marcando "Descontar este pedido del plan".
+const hoyCL = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
+const rutNorm = (r) => String(r || "").replace(/[^0-9kK]/g, "").toUpperCase();
+
+export default function Planes({ rol }) {
+  const [catalogo, setCatalogo] = useState([]);
+  const [planes, setPlanes] = useState([]);
+  const [usoMes, setUsoMes] = useState({});
+  const [filtro, setFiltro] = useState("vigentes");
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+  const [abierto, setAbierto] = useState(null);
+  const [contratando, setContratando] = useState(false);
+  const puedeContratar = rol === "admin" || rol === "operador";
+
+  async function cargar() {
+    setCargando(true); setError("");
+    try {
+      const periodo = hoyCL().slice(0, 7) + "-01";
+      const [cat, pl, pp] = await Promise.all([
+        supabase.from("planes_catalogo").select("*").eq("tipo", "prepago").eq("activo", true).order("vigencia_meses"),
+        supabase.from("planes_contratados").select("*, clientes(id, nombre, rut, email)").eq("tipo", "prepago").order("created_at", { ascending: false }),
+        supabase.from("pedidos").select("plan_contratado_id, plan_unidades").eq("consume_plan", true).eq("plan_periodo", periodo),
+      ]);
+      if (cat.error) throw cat.error;
+      if (pl.error) throw pl.error;
+      setCatalogo(cat.data || []);
+      setPlanes(pl.data || []);
+      const u = {};
+      (pp.data || []).forEach((x) => {
+        const k = x.plan_contratado_id;
+        u[k] = u[k] || { unidades: 0, pedidos: 0 };
+        u[k].unidades += Number(x.plan_unidades) || 0; u[k].pedidos += 1;
+      });
+      setUsoMes(u);
+    } catch (e) {
+      setError("No se pudieron cargar los planes: " + (e?.message || e));
+    } finally { setCargando(false); }
+  }
+  useEffect(() => { cargar(); }, []);
+
+  const catPorCod = Object.fromEntries(catalogo.map((c) => [c.codigo, c]));
+  const hoy = hoyCL();
+  const estadoDe = (p) => (p.fecha_vencimiento && p.fecha_vencimiento < hoy && p.estado === "activo") ? "vencido" : p.estado;
+  const visibles = planes.filter((p) => filtro === "todos" || ["activo", "agotado"].includes(estadoDe(p)));
+  const nomMes = new Date(hoy + "T12:00:00").toLocaleDateString("es-CL", { month: "long" });
+
+  return (
+    <section className="aq-card aq-planes">
+      <div className="aq-row-head">
+        <h2>Planes prepago</h2>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="aq-btn-sec" onClick={cargar} disabled={cargando}>{cargando ? "Cargando…" : "↻ Actualizar"}</button>
+          {puedeContratar && !contratando && <button className="aq-btn" onClick={() => setContratando(true)}>+ Contratar plan</button>}
+        </div>
+      </div>
+
+      {/* Planes ofrecidos y sus condiciones */}
+      <div className="aq-planes-cat">
+        {catalogo.map((c) => (
+          <div key={c.codigo} className="aq-planes-cat-it">
+            <strong>{c.nombre}</strong>
+            <span>{c.unidades_totales} recargas · {CLP(c.precio_unitario)} c/u · total {CLP((c.precio_unitario || 0) * (c.unidades_totales || 0))}</span>
+            <span>Hasta {c.max_unidades_mes}/mes en {c.max_pedidos_mes} pedidos · mín. {c.min_unidades_pedido} por pedido · excedente {CLP(c.precio_excedente)}</span>
+          </div>
+        ))}
+      </div>
+      <p className="aq-mini" style={{ color: "#5b7490", margin: "6px 0 12px" }}>
+        Solo válido con factura y pago al día · vence a los meses del plan desde la fecha de la factura · las recargas no usadas vencen con el plan · no se renueva solo · un plan activo por RUT.
+      </p>
+
+      {contratando && (
+        <ContratarPlan catalogo={catalogo} planes={planes}
+          onCancelar={() => setContratando(false)}
+          onCreado={async (id) => { setContratando(false); await cargar(); setAbierto(id); }} />
+      )}
+
+      {error && <div className="aq-result bad">{error}</div>}
+
+      <div className="aq-planes-filtro">
+        <button className={filtro === "vigentes" ? "on" : ""} onClick={() => setFiltro("vigentes")}>Vigentes</button>
+        <button className={filtro === "todos" ? "on" : ""} onClick={() => setFiltro("todos")}>Todos</button>
+      </div>
+
+      {!cargando && visibles.length === 0 && <p className="aq-muted">No hay planes {filtro === "vigentes" ? "vigentes" : "registrados"}.</p>}
+
+      {visibles.map((p) => {
+        const cat = catPorCod[p.plan_codigo] || {};
+        const u = usoMes[p.id] || { unidades: 0, pedidos: 0 };
+        const est = estadoDe(p);
+        const ab = abierto === p.id;
+        return (
+          <div key={p.id} className={"aq-planes-it" + (ab ? " open" : "")}>
+            <button className="aq-planes-it-head" onClick={() => setAbierto(ab ? null : p.id)}>
+              <div>
+                <strong>{(p.clientes?.nombre || "Cliente").split("/")[0].trim()}</strong>
+                <span>{cat.nombre || p.plan_codigo}{p.clientes?.rut ? ` · RUT ${p.clientes.rut}` : ""}</span>
+              </div>
+              <div className="aq-planes-it-nums">
+                <span><b>{p.unidades_consumidas || 0}/{p.unidades_compradas}</b> consumidas</span>
+                <span><b>{u.unidades}/{cat.max_unidades_mes ?? 4}</b> en {nomMes}</span>
+                <span className={"aq-planes-est " + est}>{est}</span>
+                <span className={"aq-planes-fac " + (p.factura_url ? (p.factura_enviada_en ? "ok" : "warn") : "pend")}>
+                  {p.factura_url ? (p.factura_enviada_en ? `Factura ${p.nro_factura} enviada` : `Factura ${p.nro_factura} sin enviar`) : "Factura pendiente"}
+                </span>
+              </div>
+            </button>
+            {ab && (
+              <div className="aq-planes-it-body">
+                <p className="aq-mini" style={{ margin: "0 0 8px", color: "#5b7490" }}>
+                  Desde {fechaTxt(p.fecha_factura)} hasta {fechaTxt(p.fecha_vencimiento)} · {u.pedidos} de {cat.max_pedidos_mes ?? 2} pedidos en {nomMes}
+                  {p.observacion ? ` · ${p.observacion}` : ""}
+                </p>
+                <PlanFactura plan={p} cat={cat} rol={rol} clienteEmail={p.clientes?.email}
+                  onActualizado={(patch) => setPlanes((xs) => xs.map((x) => (x.id === p.id ? { ...x, ...patch } : x)))} />
+                <PedidosDelPlan planId={p.id} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function PedidosDelPlan({ planId }) {
+  const [peds, setPeds] = useState(null);
+  useEffect(() => {
+    supabase.from("pedidos").select("id, numero_guia, plan_periodo, plan_unidades, created_at")
+      .eq("plan_contratado_id", planId).eq("consume_plan", true).order("created_at", { ascending: true })
+      .then(({ data }) => setPeds(data || []));
+  }, [planId]);
+  if (!peds) return null;
+  if (!peds.length) return <p className="aq-muted" style={{ marginTop: 8 }}>Aún no hay pedidos descontados del plan.</p>;
+  const mes = (per) => per ? new Date(String(per).slice(0, 10) + "T12:00:00").toLocaleDateString("es-CL", { month: "long", year: "numeric" }) : "";
+  return (
+    <div className="aq-plan-peds">
+      <strong>Pedidos descontados del plan</strong>
+      {peds.map((x) => (
+        <div key={x.id} className="aq-plan-ped"><span>{x.numero_guia || "—"}</span><span>{mes(x.plan_periodo)}</span><span>{x.plan_unidades} recarga(s)</span></div>
+      ))}
+    </div>
+  );
+}
+
+function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
+  const [q, setQ] = useState("");
+  const [resultados, setResultados] = useState([]);
+  const [cliente, setCliente] = useState(null);
+  const [codigo, setCodigo] = useState("PP6");
+  const [fecha, setFecha] = useState(hoyCL());
+  const [obs, setObs] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    const t = q.trim();
+    if (t.length < 2 || cliente) { setResultados([]); return; }
+    const h = setTimeout(async () => {
+      const esc = t.replace(/[%,()]/g, " ");
+      const { data } = await supabase.from("clientes").select("id, nombre, rut, email, activo, lista_negra, bloqueado")
+        .or(`nombre.ilike.%${esc}%,rut.ilike.%${esc}%`).limit(12);
+      setResultados((data || []).filter((c) => c.activo !== false));
+    }, 250);
+    return () => clearTimeout(h);
+  }, [q, cliente]);
+
+  const cat = catalogo.find((c) => c.codigo === codigo) || {};
+  const vence = cat.vigencia_meses ? sumarMeses(fecha, cat.vigencia_meses) : null;
+  const total = (cat.precio_unitario || 0) * (cat.unidades_totales || 0);
+
+  async function contratar() {
+    setMsg("");
+    if (!cliente) { setMsg("Elige el cliente."); return; }
+    if (cliente.lista_negra || cliente.bloqueado) { setMsg("El cliente está bloqueado o en lista negra."); return; }
+    if (!cliente.rut) { setMsg("El plan es solo válido con factura: registra el RUT del cliente en su ficha antes de contratar."); return; }
+    // Un plan activo por RUT
+    const rut = rutNorm(cliente.rut);
+    const choque = planes.find((p) => ["activo"].includes(p.estado) && (p.cliente_id === cliente.id || (rut && rutNorm(p.clientes?.rut) === rut)));
+    if (choque) { setMsg(`Este RUT ya tiene un plan activo (${choque.plan_codigo}, ${(choque.clientes?.nombre || "").split("/")[0].trim()}). Un plan activo por RUT.`); return; }
+    setGuardando(true);
+    try {
+      const { data, error } = await supabase.from("planes_contratados").insert({
+        cliente_id: cliente.id, plan_codigo: codigo, tipo: "prepago", estado: "activo",
+        fecha_factura: fecha, fecha_vencimiento: vence,
+        unidades_compradas: cat.unidades_totales, unidades_consumidas: 0,
+        factura_monto: total || null, observacion: obs.trim() || null,
+      }).select("id").single();
+      if (error) throw error;
+      onCreado(data.id);
+    } catch (e) {
+      setMsg("No se pudo contratar el plan: " + (e?.message || e));
+    } finally { setGuardando(false); }
+  }
+
+  return (
+    <div className="aq-planes-form">
+      <h3>Contratar plan</h3>
+      <label>Cliente</label>
+      {cliente ? (
+        <div className="aq-planes-cli">
+          <div><strong>{cliente.nombre}</strong><span>{cliente.rut ? `RUT ${cliente.rut}` : "Sin RUT"}{cliente.email ? ` · ${cliente.email}` : " · sin correo"}</span></div>
+          <button className="aq-link" onClick={() => { setCliente(null); setQ(""); }}>Cambiar</button>
+        </div>
+      ) : (
+        <>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nombre o RUT" autoFocus />
+          {resultados.length > 0 && (
+            <div className="aq-planes-res">
+              {resultados.map((c) => (
+                <button key={c.id} onClick={() => { setCliente(c); setResultados([]); }}>
+                  <strong>{c.nombre}</strong><span>{c.rut || "sin RUT"}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      <label style={{ marginTop: 10 }}>Plan</label>
+      <div className="aq-planes-opc">
+        {catalogo.map((c) => (
+          <button key={c.codigo} className={codigo === c.codigo ? "on" : ""} onClick={() => setCodigo(c.codigo)}>
+            <strong>{c.vigencia_meses} meses</strong>
+            <span>{c.unidades_totales} recargas · {CLP(c.precio_unitario)}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="aq-planes-grid">
+        <label>Fecha de la factura (inicio)<input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} /></label>
+        <div className="aq-planes-resumen">
+          <span>Total del plan <b>{CLP(total)}</b></span>
+          <span>Vence <b>{fechaTxt(vence)}</b></span>
+        </div>
+      </div>
+      <label>Observación (opcional)<input value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Ej: se convalida el pedido AQ-01597" /></label>
+      <p className="aq-mini" style={{ color: "#5b7490" }}>Después de contratarlo, carga la factura (N° y PDF) en el mismo plan para enviarla al cliente.</p>
+      {msg && <div className="aq-result bad">{msg}</div>}
+      <div className="aq-plan-fact-acts">
+        <button className="aq-btn" disabled={guardando} onClick={contratar}>{guardando ? "Guardando…" : "Contratar plan"}</button>
+        <button className="aq-btn-sec" onClick={onCancelar}>Cancelar</button>
+      </div>
+    </div>
+  );
+}
