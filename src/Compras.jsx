@@ -66,7 +66,7 @@ function formVacio(comprador) {
     fecha: hoyCL(), proveedor_id: "", clasificacion: "", comprador: comprador || "",
     lineas: [lineaVacia()], agua: { recarga_20: 0, recarga_1012: 0, bidon_nuevo_20: 0, bidon_nuevo_12: 0 },
     estado_pago: "pendiente", medio_pago: "efectivo_ruta", fecha_pago: hoyCL(),
-    documento_tipo: "boleta", documento_numero: "", nota: "", foto: null, editId: null, rutProv: "",
+    documento_tipo: "boleta", documento_numero: "", nota: "", foto: null, editId: null, rutProv: "", comercio: "",
   };
 }
 
@@ -145,6 +145,8 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
 
   const provSel = proveedores.find((p) => p.id === f.proveedor_id) || null;
   const esAgua = provSel?.tipo_items === "agua";
+  // Compra informal (sin boleta ni RUT): proveedor genérico; se anota el nombre del comercio.
+  const esInformal = !!provSel?.informal;
   const provActivos = proveedores.filter((p) => p.activo || p.id === f.proveedor_id);
 
   const totalForm = useMemo(() => {
@@ -176,6 +178,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
     setF((x) => ({
       ...x, proveedor_id: id, clasificacion: p?.clasificacion || "", lineas: [lineaVacia()], rutProv: "",
       ...(p?.factura_mensual ? { documento_tipo: "factura", estado_pago: "pendiente" } : {}),
+      ...(p?.informal ? { documento_tipo: "sin_documento", documento_numero: "", estado_pago: "pagado", medio_pago: "efectivo_ruta", comercio: "" } : {}),
     }));
   }
 
@@ -214,6 +217,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
         fecha: c.fecha, estado_pago: c.estado_pago, medio_pago: c.medio_pago || "efectivo_ruta", fecha_pago: c.fecha_pago || c.fecha,
         documento_tipo: c.documento_tipo || "boleta", documento_numero: c.documento_numero || "", nota: c.nota || "", editId: c.id,
       } : {}),
+      ...(prov?.informal ? { comercio: c.proveedor_nombre && c.proveedor_nombre !== prov.nombre ? c.proveedor_nombre : "" } : {}),
     });
     setTab("nueva"); setOk(editar ? `Editando ${c.numero}.` : `Compra ${c.numero} cargada para repetir: revisa cantidades y precios.`);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -223,6 +227,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
     if (!f.proveedor_id) return "Elige el proveedor (o inscribe uno nuevo).";
     if (!f.fecha) return "Indica la fecha de la compra.";
     if (!f.comprador) return "Indica quién hizo la compra.";
+    if (esInformal && String(f.comercio || "").trim().length < 2) return "Anota el nombre o referencia del comercio (ej.: Vulcanización Los Aromos).";
     const hayLibres = f.lineas.some((l) => String(l.descripcion).trim());
     if (esAgua && !hayLibres) {
       if (!ITEMS_AGUA.some(({ codigo }) => Number(f.agua[codigo]) > 0)) return "Ingresa al menos una cantidad.";
@@ -256,18 +261,18 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
         ...libres.map((l) => ({ codigo: null, descripcion: String(l.descripcion).trim(), cantidad: Number(l.cantidad), precio_unit: Math.round(Number(l.precio_unit) || 0) })),
       ];
       // Completa el RUT del proveedor si faltaba.
-      if (!provSel.rut && rutValido(f.rutProv)) {
+      if (!esInformal && !provSel.rut && rutValido(f.rutProv)) {
         await supabase.from("proveedores").update({ rut: formatoRut(f.rutProv) }).eq("id", provSel.id);
       }
       // Ítems nuevos marcados "agregar al catálogo" quedan disponibles para la próxima compra.
-      const nuevosCat = libres.filter((l) => l.alCatalogo && !catProv.some((c) => norm(c.descripcion) === norm(l.descripcion)));
+      const nuevosCat = esInformal ? [] : libres.filter((l) => l.alCatalogo && !catProv.some((c) => norm(c.descripcion) === norm(l.descripcion)));
       if (nuevosCat.length) {
         await supabase.from("proveedor_items").insert(nuevosCat.map((l) => ({
           proveedor_id: provSel.id, descripcion: String(l.descripcion).trim(), precio: Math.round(Number(l.precio_unit) || 0) || null, creado_por: perfilNombre || null,
         })));
       }
       const cab = {
-        fecha: f.fecha, proveedor_id: provSel.id, proveedor_nombre: provSel.nombre,
+        fecha: f.fecha, proveedor_id: provSel.id, proveedor_nombre: esInformal ? String(f.comercio).trim() : provSel.nombre,
         clasificacion: f.clasificacion || provSel.clasificacion || null, comprador: f.comprador,
         total: totalForm, estado_pago: f.estado_pago,
         medio_pago: f.estado_pago === "pagado" ? f.medio_pago : null,
@@ -290,7 +295,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
       }
       const { error: eIt } = await supabase.from("compra_items").insert(lineas.map((l) => ({ ...l, compra_id: compra.id })));
       if (eIt) throw eIt;
-      setOk(`${f.editId ? "Compra actualizada" : "Compra registrada"}: ${compra.numero} · ${provSel.nombre} · ${CLP(compra.total)} · ${compra.estado_pago === "pagado" ? "pagada" : "pendiente de pago"}.`);
+      setOk(`${f.editId ? "Compra actualizada" : "Compra registrada"}: ${compra.numero} · ${compra.proveedor_nombre} · ${CLP(compra.total)} · ${compra.estado_pago === "pagado" ? "pagada" : "pendiente de pago"}.`);
       setF(formVacio(compradorDef));
       await cargar();
     } catch (e) {
@@ -403,7 +408,13 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
               </select>
               {provSel && provSel.rut && <span className="aq-mini">RUT {provSel.rut}{provSel.razon_social ? " · " + provSel.razon_social : ""}</span>}
             </label>
-            {provSel && !provSel.rut && (
+            {esInformal && (
+              <label className="cp-span2">Nombre o referencia del comercio
+                <input value={f.comercio} autoFocus onChange={(e) => setF({ ...f, comercio: e.target.value })} placeholder="Ej.: Vulcanización Los Aromos, Maipú" />
+                <span className="aq-mini">Para compras sin boleta ni RUT. Saca foto del trabajo o producto si puedes y explica en la nota.</span>
+              </label>
+            )}
+            {provSel && !provSel.rut && !esInformal && (
               <label className="cp-span2">RUT del proveedor <span className="cp-falta">falta en la ficha</span>
                 <input value={f.rutProv} onChange={(e) => setF({ ...f, rutProv: e.target.value })} onBlur={() => rutValido(f.rutProv) && setF((x) => ({ ...x, rutProv: formatoRut(x.rutProv) }))} placeholder="76.123.456-7" />
               </label>
@@ -456,7 +467,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
             <div className="cp-box">
               <div className="cp-head">
                 <strong>{esAgua ? "Otros productos" : "Ítems"}</strong>
-                {histProv.length > 0 && (
+                {histProv.length > 0 && !esInformal && (
                   <button className="aq-link" onClick={() => cargarEnForm(histProv[0], false)}>↻ Repetir última compra ({fmtFecha(histProv[0].fecha)})</button>
                 )}
               </div>
@@ -489,7 +500,7 @@ export default function Compras({ rol, perfilNombre, distChofer, CLP }) {
                   <input className="aq-num" type="number" min="0" step="1" inputMode="numeric" value={l.precio_unit || ""} placeholder="Precio unit." title="Precio unitario"
                     onChange={(e) => { const ls = [...f.lineas]; ls[i] = { ...l, precio_unit: e.target.value }; setF({ ...f, lineas: ls }); }} />
                   <button className="aq-link" aria-label="Quitar ítem" onClick={() => setF({ ...f, lineas: f.lineas.length > 1 ? f.lineas.filter((x) => x.key !== l.key) : [lineaVacia()] })}>✕</button>
-                  {String(l.descripcion).trim() && !catProv.some((c) => norm(c.descripcion) === norm(l.descripcion)) && (
+                  {!esInformal && String(l.descripcion).trim() && !catProv.some((c) => norm(c.descripcion) === norm(l.descripcion)) && (
                     <label className="cp-check cp-cat">
                       <input type="checkbox" checked={!!l.alCatalogo} onChange={(e) => { const ls = [...f.lineas]; ls[i] = { ...l, alCatalogo: e.target.checked }; setF({ ...f, lineas: ls }); }} />
                       Agregar al catálogo de {provSel.nombre}
