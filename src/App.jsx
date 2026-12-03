@@ -1570,7 +1570,7 @@ export default function App() {
       const desde = ini.toISOString();
       const { data: peds, error: ePed } = await traerTodo(() => supabase
         .from("pedidos")
-        .select("created_at, monto_total, numero_guia")
+        .select("created_at, monto_total, numero_guia, consume_plan")
         .gte("created_at", desde)
         .order("id", { ascending: true }));
       if (ePed) throw ePed;
@@ -1587,7 +1587,8 @@ export default function App() {
         const key = (p.created_at || "").slice(0, 7);
         if (key in idxMes) {
           meses[idxMes[key]].count += 1;
-          meses[idxMes[key]].monto += Number(p.monto_total) || 0;
+          // Pedido con plan prepago: no es venta del mes (la venta es la factura del plan).
+          if (!p.consume_plan) meses[idxMes[key]].monto += Number(p.monto_total) || 0;
         }
       });
       // Compras (operativa) + Compra Proveedor por mes, según la fecha en que el
@@ -1639,7 +1640,7 @@ export default function App() {
 
       const { data: peds, error: ePed } = await traerTodo(() => supabase
         .from("pedidos")
-        .select("id, created_at, monto_total, por_cobrar, domicilio_id, numero_guia")
+        .select("id, created_at, monto_total, por_cobrar, domicilio_id, numero_guia, consume_plan")
         .gte("created_at", desde)
         .order("created_at", { ascending: true })
         .order("id", { ascending: true }));
@@ -1675,7 +1676,8 @@ export default function App() {
         const key = (p.created_at || "").slice(0, 7);
         if (key in idxMes) {
           meses[idxMes[key]].count += 1;
-          meses[idxMes[key]].monto += Number(p.monto_total) || 0;
+          // Pedido con plan prepago: no es venta del mes (la venta es la factura del plan).
+          if (!p.consume_plan) meses[idxMes[key]].monto += Number(p.monto_total) || 0;
         }
       });
 
@@ -5883,6 +5885,7 @@ export default function App() {
     const hoy = new Date().toISOString().slice(0, 10);
     // Cobro: deuda real = entrega con Pago=No y aún no cobrado (en el período)
     const conDeuda = ped.filter((p) => {
+      if (p.consume_plan) return false; // se paga con la factura del plan
       const e = p.numero_guia ? entregasMap[p.numero_guia] : null;
       return e && esPagoNo(e) && !p.cobro_cobrado && !p.cobro_incobrable;
     });
@@ -5892,7 +5895,8 @@ export default function App() {
       pendientes: ped.filter((p) => p.estado_sync !== "enviado_dt").length,
       entregados: ped.filter((p) => est(p).includes("entreg")).length,
       paraHoy: ped.filter((p) => (p.fecha_min_entrega || "").slice(0, 10) === hoy).length,
-      monto: ped.reduce((s, p) => s + (Number(p.monto_total) || 0), 0),
+      // Los pedidos con plan prepago no suman venta (la venta es la factura del plan).
+      monto: ped.filter((p) => !p.consume_plan).reduce((s, p) => s + (Number(p.monto_total) || 0), 0),
       porCobrar: ped.filter((p) => p.por_cobrar).reduce((s, p) => s + (Number(p.monto_total) || 0), 0),
       tieneEstado: ped.some((p) => p.estado_entrega != null || p.estado != null),
       // Gestión de cobro
