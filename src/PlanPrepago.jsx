@@ -161,6 +161,61 @@ export function PlanFactura({ plan, cat, rol, clienteEmail, onActualizado }) {
   );
 }
 
+// Contrato con las condiciones del plan: se envía al contratar y se puede reenviar.
+async function enviarCondiciones(planId, para) {
+  const { data, error } = await supabase.functions.invoke("factura-plan", { body: { plan_id: planId, accion: "condiciones", ...(para ? { para } : {}) } });
+  if (error || !data?.ok) {
+    let detalle = data?.error;
+    if (!detalle && error?.context) { try { detalle = (await error.context.json())?.error; } catch { /* noop */ } }
+    throw new Error(detalle || error?.message || "no se pudo enviar");
+  }
+  return data;
+}
+
+export function PlanContrato({ plan, rol, clienteEmail, onActualizado }) {
+  const [trabajando, setTrabajando] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const puede = PUEDE_GESTIONAR.includes(rol);
+  async function enviar() {
+    let para = (clienteEmail || "").trim();
+    if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(para)) {
+      const p = window.prompt("El cliente no tiene un correo válido registrado. ¿A qué correo envío el contrato del plan?", "");
+      if (!p) return;
+      para = p.trim();
+    } else if (!window.confirm(`¿Enviar el contrato con las condiciones del plan a ${para}?`)) return;
+    setTrabajando(true); setMsg(null);
+    try {
+      const d = await enviarCondiciones(plan.id, para);
+      onActualizado?.({ condiciones_enviadas_en: d.enviada_en, condiciones_enviadas_a: [d.para] });
+      setMsg({ ok: true, t: `Contrato enviado a ${d.para}.` });
+    } catch (e) { setMsg({ ok: false, t: "No se pudo enviar el contrato: " + (e?.message || e) }); }
+    finally { setTrabajando(false); }
+  }
+  return (
+    <div className="aq-plan-fact">
+      <div className="aq-plan-fact-row">
+        <span className="aq-plan-fact-ico" aria-hidden>📋</span>
+        <div>
+          <strong>Contrato y condiciones del plan</strong>
+          <span className="aq-plan-fact-sub">
+            {plan.condiciones_enviadas_en
+              ? `Enviado al cliente el ${fechaHoraTxt(plan.condiciones_enviadas_en)}${plan.condiciones_enviadas_a?.length ? " a " + plan.condiciones_enviadas_a.join(", ") : ""}`
+              : "Aún no se envía al cliente"}
+          </span>
+        </div>
+      </div>
+      {puede && (
+        <div className="aq-plan-fact-acts">
+          <button type="button" className={plan.condiciones_enviadas_en ? "aq-btn-sec" : "aq-btn"} disabled={trabajando} onClick={enviar}>
+            {trabajando ? "Enviando…" : plan.condiciones_enviadas_en ? "Reenviar contrato" : "Enviar contrato al cliente"}
+          </button>
+        </div>
+      )}
+      {msg && <div className={"aq-result " + (msg.ok ? "ok" : "bad")} style={{ marginTop: 8 }}>{msg.t}</div>}
+    </div>
+  );
+}
+
 export function PlanClienteFicha({ clienteId, clienteEmail, rol }) {
   const [plan, setPlan] = useState(null);
   const [cat, setCat] = useState(null);
@@ -200,6 +255,7 @@ export function PlanClienteFicha({ clienteId, clienteEmail, rol }) {
         <div><b>{plan.unidades_saldo ?? 0}</b><span>recargas disponibles</span></div>
         <div><b>{fechaTxt(plan.fecha_vencimiento) || "—"}</b><span>vencimiento</span></div>
       </div>
+      <PlanContrato plan={plan} rol={rol} clienteEmail={clienteEmail} onActualizado={(patch) => setPlan((x) => ({ ...x, ...patch }))} />
       <PlanFactura plan={plan} cat={cat} rol={rol} clienteEmail={clienteEmail} onActualizado={(patch) => setPlan((x) => ({ ...x, ...patch }))} />
       {peds.length > 0 && (
         <div className="aq-plan-peds">
@@ -233,6 +289,7 @@ export default function Planes({ rol }) {
   const [error, setError] = useState("");
   const [abierto, setAbierto] = useState(null);
   const [contratando, setContratando] = useState(false);
+  const [avisoAlta, setAvisoAlta] = useState("");
   const puedeContratar = rol === "admin" || rol === "operador";
 
   async function cargar() {
@@ -294,10 +351,11 @@ export default function Planes({ rol }) {
       {contratando && (
         <ContratarPlan catalogo={catalogo} planes={planes}
           onCancelar={() => setContratando(false)}
-          onCreado={async (id) => { setContratando(false); await cargar(); setAbierto(id); }} />
+          onCreado={async (id, aviso) => { setContratando(false); setAvisoAlta(aviso || "Plan contratado."); await cargar(); setAbierto(id); }} />
       )}
 
       {error && <div className="aq-result bad">{error}</div>}
+      {avisoAlta && <div className={"aq-result " + (/no se pudo|no tiene correo/i.test(avisoAlta) ? "bad" : "ok")}>{avisoAlta}</div>}
 
       <div className="aq-planes-filtro">
         <button className={filtro === "vigentes" ? "on" : ""} onClick={() => setFiltro("vigentes")}>Vigentes</button>
@@ -322,6 +380,9 @@ export default function Planes({ rol }) {
                 <span><b>{p.unidades_consumidas || 0}/{p.unidades_compradas}</b> consumidas</span>
                 <span><b>{u.unidades}/{cat.max_unidades_mes ?? 4}</b> en {nomMes}</span>
                 <span className={"aq-planes-est " + est}>{est}</span>
+                <span className={"aq-planes-fac " + (p.condiciones_enviadas_en ? "ok" : "pend")}>
+                  {p.condiciones_enviadas_en ? "Contrato enviado" : "Contrato sin enviar"}
+                </span>
                 <span className={"aq-planes-fac " + (p.factura_url ? (p.factura_enviada_en ? "ok" : "warn") : "pend")}>
                   {p.factura_url ? (p.factura_enviada_en ? `Factura ${p.nro_factura} enviada` : `Factura ${p.nro_factura} sin enviar`) : "Factura pendiente"}
                 </span>
@@ -333,6 +394,8 @@ export default function Planes({ rol }) {
                   Desde {fechaTxt(p.fecha_factura)} hasta {fechaTxt(p.fecha_vencimiento)} · {u.pedidos} de {cat.max_pedidos_mes ?? 2} pedidos en {nomMes}
                   {p.observacion ? ` · ${p.observacion}` : ""}
                 </p>
+                <PlanContrato plan={p} rol={rol} clienteEmail={p.clientes?.email}
+                  onActualizado={(patch) => setPlanes((xs) => xs.map((x) => (x.id === p.id ? { ...x, ...patch } : x)))} />
                 <PlanFactura plan={p} cat={cat} rol={rol} clienteEmail={p.clientes?.email}
                   onActualizado={(patch) => setPlanes((xs) => xs.map((x) => (x.id === p.id ? { ...x, ...patch } : x)))} />
                 <PedidosDelPlan planId={p.id} />
@@ -372,6 +435,7 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
   const [codigo, setCodigo] = useState("PP6");
   const [fecha, setFecha] = useState(hoyCL());
   const [obs, setObs] = useState("");
+  const [enviarContrato, setEnviarContrato] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -388,6 +452,7 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
   }, [q, cliente]);
 
   const cat = catalogo.find((c) => c.codigo === codigo) || {};
+  const emailOkCli = !!cliente && /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(String(cliente.email || "").trim());
   const vence = cat.vigencia_meses ? sumarMeses(fecha, cat.vigencia_meses) : null;
   const total = (cat.precio_unitario || 0) * (cat.unidades_totales || 0);
 
@@ -409,7 +474,15 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
         factura_monto: total || null, observacion: obs.trim() || null,
       }).select("id").single();
       if (error) throw error;
-      onCreado(data.id);
+      // Contrato con las condiciones del plan al cliente, desde el primer minuto.
+      let aviso = "";
+      if (enviarContrato && emailOkCli) {
+        try { const d = await enviarCondiciones(data.id, cliente.email.trim()); aviso = `Contrato enviado a ${d.para}.`; }
+        catch (e) { aviso = "El plan quedó contratado, pero no se pudo enviar el contrato: " + (e?.message || e) + ". Puedes reenviarlo desde el plan."; }
+      } else if (enviarContrato) {
+        aviso = "El plan quedó contratado. El cliente no tiene correo: envía el contrato desde el plan indicando un correo.";
+      }
+      onCreado(data.id, aviso);
     } catch (e) {
       setMsg("No se pudo contratar el plan: " + (e?.message || e));
     } finally { setGuardando(false); }
@@ -457,6 +530,10 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
         </div>
       </div>
       <label>Observación (opcional)<input value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Ej: se convalida el pedido AQ-01597" /></label>
+      <label className="aq-check" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <input type="checkbox" checked={enviarContrato} onChange={(e) => setEnviarContrato(e.target.checked)} />
+        Enviar al cliente el contrato con las condiciones del plan{cliente ? (emailOkCli ? ` (${cliente.email.trim()})` : " (sin correo registrado)") : ""}
+      </label>
       <p className="aq-mini" style={{ color: "#5b7490" }}>Después de contratarlo, carga la factura (N° y PDF) en el mismo plan para enviarla al cliente.</p>
       {msg && <div className="aq-result bad">{msg}</div>}
       <div className="aq-plan-fact-acts">

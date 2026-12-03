@@ -9990,12 +9990,12 @@ export default function App() {
                 {planPrepago && planInfo && (
                   <section className={"aq-card aq-plan" + (planInfo.bloqueo ? " aq-plan-off" : "")}>
                     <div className="aq-plan-head">
-                      <span className="aq-plan-tag">Cliente con plan prepago</span>
+                      <span className="aq-plan-tag">{planInfo.vencido ? "Cliente con plan vencido" : planInfo.saldo <= 0 ? "Cliente con plan consumido" : "Cliente con plan vigente"}</span>
                       <strong>{planPrepago.cat?.nombre || planPrepago.plan_codigo}</strong>
                     </div>
                     <div className="aq-plan-nums">
-                      <div><b>{planPrepago.unidades_consumidas || 0} de {planPrepago.unidades_compradas}</b><span>recargas consumidas</span></div>
-                      <div><b>{planInfo.unidadesMes} de {planInfo.maxMes}</b><span>recargas en {planInfo.nomMes}</span></div>
+                      <div className="aq-plan-num-main"><b>{planInfo.unidadesMes} de {planInfo.maxMes}</b><span>del mes de {planInfo.nomMes}</span></div>
+                      <div><b>{planPrepago.unidades_consumidas || 0} de {planPrepago.unidades_compradas}</b><span>consumidas del plan contratado</span></div>
                       <div><b>{planInfo.pedidosMes} de {planInfo.maxPedMes}</b><span>pedidos en {planInfo.nomMes}</span></div>
                     </div>
                     <p className="aq-plan-reglas">
@@ -10014,7 +10014,7 @@ export default function App() {
                     {planInfo.bloqueo ? (
                       <div className="aq-plan-alerta">
                         <p><strong>{planInfo.bloqueo}</strong> Este pedido no usa el plan: las recargas se cobran a ${planInfo.precioExc.toLocaleString("es-CL")}.</p>
-                        <button type="button" className="aq-btn-sec" onClick={aplicarPrecioExcedente}>Aplicar ${planInfo.precioExc.toLocaleString("es-CL")} a las recargas</button>
+                        <button type="button" className="aq-btn" onClick={aplicarPrecioExcedente}>Comprar recargas a ${planInfo.precioExc.toLocaleString("es-CL")}</button>
                       </div>
                     ) : (
                       <>
@@ -10489,6 +10489,7 @@ input:focus, select:focus, textarea:focus { outline:2px solid var(--blue); outli
 .aq-plan-tag { background:var(--blue, #1d6fd8); color:#fff; font-size:12px; font-weight:700; padding:3px 10px; border-radius:999px; letter-spacing:.3px; }
 .aq-plan-nums { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; }
 .aq-plan-nums div { background:#fff; border:1px solid #d6e4f2; border-radius:10px; padding:8px 10px; }
+.aq-plan-num-main { border:2px solid var(--blue, #1d6fd8) !important; background:#eaf3ff !important; }
 .aq-plan-nums b { display:block; font-size:18px; color:var(--navy, #1B2F6E); }
 .aq-plan-nums span { font-size:12px; color:#5b7490; }
 .aq-plan-reglas { font-size:12.5px !important; color:#5b7490; }

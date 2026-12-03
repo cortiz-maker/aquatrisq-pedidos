@@ -9,7 +9,10 @@
 // de agua purificada Aquatrisq (la factura la emite Quantrex), no de "recargas".
 // Va por el mismo relay de correo que los avisos de factura, con copia a cobranza.
 //
-// Llamada (con la sesión del usuario): { plan_id, para?: "correo@cliente" }
+// Llamada (con la sesión del usuario): { plan_id, para?: "correo@cliente", accion?: "factura" | "condiciones" }
+//  - factura     : envía la factura del plan (PDF adjunto) + resumen de condiciones.
+//  - condiciones : CONTRATO / CONDICIONES DEL PLAN, al contratarlo (sin PDF). Deja claras
+//                  desde el inicio las mismas reglas que aplica el sistema.
 // Permisos: admin, operador y gerencial.
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -52,6 +55,74 @@ function b64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+// Condiciones del plan: las mismas que aplica la app (planes_catalogo).
+function condicionesLista(plan: any, cat: any): string[] {
+  const exc = Number(cat?.precio_excedente) || 2500;
+  const maxMes = cat?.max_unidades_mes ?? 4;
+  const maxPed = cat?.max_pedidos_mes ?? 2;
+  const minPed = cat?.min_unidades_pedido ?? 2;
+  return [
+    `El plan incluye <b>${plan.unidades_compradas} despachos de agua purificada</b> (bid&oacute;n de 20 litros) a <b>${clp(cat?.precio_unitario)}</b> cada uno, por un total de <b>${clp(Number(plan.factura_monto) || (Number(cat?.precio_unitario) || 0) * (Number(plan.unidades_compradas) || 0))}</b>, pagado por anticipado.`,
+    `Vigencia de <b>${cat?.vigencia_meses ?? ""} meses</b> contados desde la fecha de emisi&oacute;n de la factura: desde el <b>${esc(fechaTxt(plan.fecha_factura))}</b> hasta el <b>${esc(fechaTxt(plan.fecha_vencimiento))}</b>.`,
+    `Puedes pedir hasta <b>${maxMes} unidades al mes</b>, en un m&aacute;ximo de <b>${maxPed} pedidos</b> al mes, con un <b>m&iacute;nimo de ${minPed} unidades por pedido</b>.`,
+    `Las unidades que excedan el m&aacute;ximo mensual, los pedidos adicionales al m&aacute;ximo del mes y los pedidos de menos de ${minPed} unidades se cobran aparte, a <b>${clp(exc)} por unidad</b>.`,
+    `Cada recarga requiere la entrega de un bid&oacute;n vac&iacute;o en buen estado. Si no hay bid&oacute;n vac&iacute;o para intercambiar, el envase se cobra aparte.`,
+    `Las unidades no utilizadas al t&eacute;rmino de la vigencia <b>vencen con el plan</b> y no son reembolsables ni se traspasan a un plan nuevo.`,
+    `Una vez utilizadas todas las unidades, el plan se da por consumido aunque no haya terminado la vigencia.`,
+    `El plan <b>no se renueva autom&aacute;ticamente</b>. Se admite un plan activo por RUT.`,
+    `El plan es v&aacute;lido solo con factura y con los pagos al d&iacute;a.`,
+  ];
+}
+function condicionesHtml(plan: any, cat: any, titulo: string): string {
+  return `
+  <tr><td bgcolor="#FFFFFF" style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:14px;padding:16px 20px;">
+    <div style="font-size:10px;color:${NAVY};letter-spacing:1px;text-transform:uppercase;font-weight:800;margin-bottom:8px;font-family:Arial,sans-serif;">${titulo}</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      ${condicionesLista(plan, cat).map((t, i) => `
+      <tr>
+        <td width="28" valign="top" style="padding:6px 0;"><div style="width:20px;height:20px;line-height:20px;border-radius:10px;background:${AZUL};color:#FFFFFF;font-size:11px;font-weight:800;text-align:center;font-family:Arial,sans-serif;">${i + 1}</div></td>
+        <td style="padding:6px 0;font-size:13px;color:#0D1F3C;line-height:1.55;font-family:Arial,sans-serif;">${t}</td>
+      </tr>`).join("")}
+    </table>
+  </td></tr>`;
+}
+
+function buildCondiciones(plan: any, cat: any, c: any) {
+  const meses = cat?.vigencia_meses ? `${cat.vigencia_meses} meses` : "";
+  const nombrePlan = `Plan Prepago${meses ? " " + meses : ""}`;
+  return `<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
+<body style="margin:0;padding:0;background:#FFFFFF;font-family:Arial,Helvetica,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;">
+  <tr><td align="center" style="padding:4px 0 18px;"><img src="${LOGO}" width="96" height="120" alt="Aquatrisq" style="display:block;width:96px;height:120px;border:0;"></td></tr>
+  <tr><td align="center" bgcolor="${AZUL}" style="background:${AZUL};border-radius:16px;padding:24px 20px;">
+    <div style="color:#E0E7FF;font-size:11px;font-weight:800;letter-spacing:2px;font-family:Arial,sans-serif;">CONTRATO DE PLAN PREPAGO</div>
+    <div style="color:#FFFFFF;font-size:22px;font-weight:900;margin-top:8px;font-family:Arial,sans-serif;">${esc(nombrePlan)}</div>
+    <div style="color:#E0E7FF;font-size:13px;margin-top:6px;font-family:Arial,sans-serif;">Vigente desde el ${esc(fechaTxt(plan.fecha_factura))} hasta el ${esc(fechaTxt(plan.fecha_vencimiento))}</div>
+  </td></tr>
+  <tr><td style="height:16px;line-height:16px;font-size:0;">&nbsp;</td></tr>
+  <tr><td bgcolor="#F8FAFC" style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:14px;padding:20px;">
+    <p style="color:#0D1F3C;font-size:14px;margin:0 0 8px;font-family:Arial,sans-serif;">Hola ${esc(nombreCliente(c))},</p>
+    <p style="color:#3F4E63;font-size:13px;line-height:1.6;margin:0;font-family:Arial,sans-serif;">
+      Gracias por contratar tu <b style="color:#0D1F3C;">${esc(nombrePlan)}</b> del servicio de despacho y distribuci&oacute;n de agua purificada Aquatrisq${c?.rut ? ` (RUT ${esc(c.rut)})` : ""}.
+      Para que todo quede claro desde el inicio, te detallamos las condiciones del plan. La factura te llegar&aacute; en un correo aparte.
+    </p>
+  </td></tr>
+  <tr><td style="height:16px;line-height:16px;font-size:0;">&nbsp;</td></tr>
+  ${condicionesHtml(plan, cat, "Condiciones del plan")}
+  <tr><td style="height:16px;line-height:16px;font-size:0;">&nbsp;</td></tr>
+  <tr><td bgcolor="#EEF2FF" style="background:#EEF2FF;border:2px solid ${AZUL};border-radius:14px;padding:14px 20px;font-size:13px;color:#0D1F3C;line-height:1.6;font-family:Arial,sans-serif;">
+    Cada vez que hagas un pedido te informaremos cu&aacute;ntas unidades llevas utilizadas del plan. Al utilizar el plan se entienden aceptadas estas condiciones; si tienes alguna duda o no est&aacute;s de acuerdo con alguna, resp&oacute;ndenos este correo antes de tu pr&oacute;ximo pedido.
+  </td></tr>
+  <tr><td align="center" style="padding-top:22px;color:#94A3B8;font-size:11px;font-family:Arial,sans-serif;line-height:1.6;">
+    <b style="color:${NAVY};">Aquatrisq es una empresa Quantrex.</b><br/>
+    Inversiones Log&iacute;sticas Quantrex SpA, empresa de distribuci&oacute;n, presta el servicio de despacho y distribuci&oacute;n de agua purificada Aquatrisq.<br/>
+    Para consultas, responde este correo.
+  </td></tr>
+</table></td></tr></table></body></html>`;
 }
 
 function buildHtml(plan: any, cat: any, c: any, cfg: any, total: number) {
@@ -103,6 +174,8 @@ function buildHtml(plan: any, cat: any, c: any, cfg: any, total: number) {
     </table>
   </td></tr>
   <tr><td style="height:16px;line-height:16px;font-size:0;">&nbsp;</td></tr>
+  ${condicionesHtml(plan, cat, "Recuerda las condiciones de tu plan")}
+  <tr><td style="height:16px;line-height:16px;font-size:0;">&nbsp;</td></tr>
   <tr><td bgcolor="#EEF2FF" style="background:#EEF2FF;border:2px solid ${AZUL};border-radius:14px;padding:16px 20px;">
     <div style="font-size:10px;color:${NAVY};letter-spacing:1px;text-transform:uppercase;font-weight:800;margin-bottom:6px;font-family:Arial,sans-serif;">&#128179; Forma de pago</div>
     ${pago}
@@ -133,9 +206,10 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const planId = String(body.plan_id || "");
     if (!planId) return json({ ok: false, error: "Falta el plan." }, 400);
+    const accion = body.accion === "condiciones" ? "condiciones" : "factura";
     const plan = (await sb(`planes_contratados?id=eq.${planId}&select=*`))?.[0];
     if (!plan) return json({ ok: false, error: "El plan no existe." }, 404);
-    if (!plan.nro_factura || !plan.factura_url) return json({ ok: false, error: "El plan aún no tiene la factura cargada (N° y PDF)." }, 400);
+    if (accion === "factura" && (!plan.nro_factura || !plan.factura_url)) return json({ ok: false, error: "El plan aún no tiene la factura cargada (N° y PDF)." }, 400);
     const [cats, clis, cfgs] = await Promise.all([
       sb(`planes_catalogo?codigo=eq.${encodeURIComponent(plan.plan_codigo)}&select=*`),
       sb(`clientes?id=eq.${plan.cliente_id}&select=id,nombre,razon_social,rut,email`),
@@ -149,6 +223,22 @@ Deno.serve(async (req) => {
     const destino = String(body.para || c.email || "").trim();
     if (!emailOk(destino)) return json({ ok: false, error: "El cliente no tiene un correo válido. Regístralo en su ficha o indícalo al enviar." }, 400);
     const total = Number(plan.factura_monto) || (Number(cat.precio_unitario) || 0) * (Number(plan.unidades_compradas) || 0);
+
+    // 3a) Contrato / condiciones del plan (sin adjunto)
+    if (accion === "condiciones") {
+      const ccC = (cfg.cc || []).filter(emailOk);
+      const asuntoC = `Aquatrisq · Contrato Plan Prepago${cat.vigencia_meses ? " " + cat.vigencia_meses + " meses" : ""} · condiciones del plan · ${nombreCliente(c)}`;
+      const rc = await fetch(cfg.relay_url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-relay-token": cfg.relay_token },
+        body: JSON.stringify({ to: [destino], cc: ccC, reply_to: [cfg.reply_to], subject: asuntoC, html: buildCondiciones(plan, cat, c) }),
+      });
+      const oc = await rc.json().catch(() => ({}));
+      if (!rc.ok || !oc.ok) return json({ ok: false, error: `No se pudo enviar el correo: ${oc.error || rc.status}` }, 502);
+      const en = new Date().toISOString();
+      await sb(`planes_contratados?id=eq.${planId}`, { method: "PATCH", body: JSON.stringify({ condiciones_enviadas_en: en, condiciones_enviadas_a: [destino], updated_at: en }) });
+      return json({ ok: true, accion, para: destino, cc: ccC, enviada_en: en });
+    }
 
     // 3) PDF y envío
     const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${encodeURI(plan.factura_url)}`, {
