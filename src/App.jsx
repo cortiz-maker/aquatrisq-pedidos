@@ -7222,20 +7222,32 @@ export default function App() {
                 return { mes: k, gen: porMes[k].gen, pag: porMes[k].gen - saldo, saldo };
               });
 
+              // Arrastre: lo que quedó impago de meses anteriores se trae al mes visible, dentro de
+              // la tarjeta de cada proveedor, para ir pagando/abonando lo más antiguo primero.
+              // Al pagarlo aquí, en su mes de origen queda pagado (saldo 0).
+              const arrastre = deudasProv.filter((d) => !d.pagado && d.mes_deuda < mesProv && (d.saldo ?? d.monto) > 0);
+              const totArrastre = saldoDe(arrastre);
               const grupos = {};
-              delMes.forEach((d) => {
+              const agregar = (d, esArrastre) => {
                 const key = d.proveedor || "Proveedor sin nombre";
-                if (!grupos[key]) grupos[key] = { proveedor: key, items: [] };
-                grupos[key].items.push(d);
-              });
+                if (!grupos[key]) grupos[key] = { proveedor: key, items: [], arrastre: [] };
+                grupos[key][esArrastre ? "arrastre" : "items"].push(d);
+              };
+              delMes.forEach((d) => agregar(d, false));
+              arrastre.forEach((d) => agregar(d, true));
+              const porFecha = (a, b) => String(a.fecha_deuda || "").localeCompare(String(b.fecha_deuda || ""));
               const listaProv = Object.values(grupos).map((g) => {
-                const pendientes = g.items.filter((d) => !d.pagado);
+                const pendMes = g.items.filter((d) => !d.pagado);
                 const pagadas = g.items.filter((d) => d.pagado);
                 const gen = g.items.reduce((s, d) => s + d.monto, 0);
-                const pend = pendientes.reduce((s, d) => s + (d.saldo ?? d.monto), 0);
-                const pag = gen - pend;
+                const pendDelMes = pendMes.reduce((s, d) => s + (d.saldo ?? d.monto), 0);
+                const pendArrastre = g.arrastre.reduce((s, d) => s + (d.saldo ?? d.monto), 0);
+                // Pendientes: primero lo más antiguo (arrastre), luego lo del mes.
+                const pendientes = [...g.arrastre.map((d) => ({ ...d, arrastre: true })).sort(porFecha), ...pendMes.sort(porFecha)];
+                const pend = pendDelMes + pendArrastre;
+                const pag = gen - pendDelMes;
                 const pct = gen > 0 ? Math.round((pag / gen) * 100) : 0;
-                return { proveedor: g.proveedor, pendientes, pagadas, gen, pend, pag, pct };
+                return { proveedor: g.proveedor, pendientes, pagadas, gen, pend, pag, pct, pendArrastre, nArrastre: g.arrastre.length };
               });
               listaProv.sort((a, b) => b.pend - a.pend || b.gen - a.gen);
 
@@ -7251,6 +7263,12 @@ export default function App() {
                     <div className="aq-desglose-row"><span>Generado en {etiquetaMes(mesProv).toLowerCase()}</span><strong>{CLP(totGen)}</strong></div>
                     <div className="aq-desglose-row"><span>Pagado / abonado</span><strong className="pos">{CLP(totPagado)}</strong></div>
                     <div className="aq-desglose-row total"><span>Saldo pendiente del mes</span><strong className="neg">{CLP(totSaldo)}</strong></div>
+                    {totArrastre > 0 && (
+                      <>
+                        <div className="aq-desglose-row"><span>Saldo pendiente de meses anteriores</span><strong className="neg">{CLP(totArrastre)}</strong></div>
+                        <div className="aq-desglose-row total"><span>Total por pagar</span><strong className="neg">{CLP(totSaldo + totArrastre)}</strong></div>
+                      </>
+                    )}
                   </div>
 
                   {mesesPendOtros.length > 0 && (
@@ -7265,7 +7283,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {delMes.length === 0 && (
+                  {delMes.length === 0 && arrastre.length === 0 && (
                     <p className="aq-muted">No hay compras a proveedor generadas en {etiquetaMes(mesProv).toLowerCase()}.</p>
                   )}
 
@@ -7295,6 +7313,7 @@ export default function App() {
                             <strong>{g.proveedor}</strong>
                             <span className="aq-muted">
                               {g.pendientes.length} pendiente(s) · {g.pagadas.length} pagada(s) · {CLP(g.gen)} generado
+                              {g.pendArrastre > 0 ? ` · incluye ${CLP(g.pendArrastre)} de meses anteriores` : ""}
                             </span>
                           </div>
                           <div className="aq-prov-tarjeta-nums">
@@ -7349,7 +7368,9 @@ export default function App() {
                                     />
                                   )}
                                   <span style={{ flex: 1 }}>
-                                    Guía {d.numero_guia}<em className="aq-det-chofer">Generada {d.fecha_deuda_txt} · {d.chofer}{ab > 0 ? ` · Abonado ${CLP(ab)} · Saldo ${CLP(saldo)}` : ""}</em>
+                                    Guía {d.numero_guia}
+                                    {d.arrastre && <span className="aq-deuda-ant">Deuda de {etiquetaMes(d.mes_deuda).toLowerCase()}</span>}
+                                    <em className="aq-det-chofer">Generada {d.fecha_deuda_txt} · {d.chofer}{ab > 0 ? ` · Abonado ${CLP(ab)} · Saldo ${CLP(saldo)}` : ""}</em>
                                     <em className="aq-det-chofer">{textoCantProv(d)}</em>
                                   </span>
                                   <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -10553,6 +10574,7 @@ input:focus, select:focus, textarea:focus { outline:2px solid var(--blue); outli
 .aq-planes-resumen { display:flex; flex-direction:column; font-size:13px; color:#5b7490; }
 .aq-planes-resumen b { color:var(--navy, #1B2F6E); }
 @media (max-width:600px){ .aq-planes-cat, .aq-planes-opc, .aq-planes-grid { grid-template-columns:1fr; } }
+.aq-deuda-ant { display:inline-block; margin-left:8px; padding:1px 8px; border-radius:999px; background:#fff1dd; color:#9a5b00; font-size:11.5px; font-weight:700; vertical-align:middle; }
 .aq-plan-ok { background:#eaf3ff; border-left:4px solid var(--blue, #1d6fd8); padding:8px 12px; border-radius:6px; font-size:14px; }
 @media (max-width:600px){ .aq-plan-nums { grid-template-columns:1fr 1fr 1fr; } .aq-plan-nums b { font-size:15px; } }
 .aq-check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
