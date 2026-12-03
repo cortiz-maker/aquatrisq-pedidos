@@ -1127,6 +1127,8 @@ export default function App() {
   const [domicilios, setDomicilios] = useState([]);
   const [domicilioId, setDomicilioId] = useState("");
   const [planPrepago, setPlanPrepago] = useState(null);
+  // Pedidos ya imputados al plan (para el cupo mensual: máx. recargas y pedidos por mes)
+  const [planPedidos, setPlanPedidos] = useState([]);
   const [descCliente, setDescCliente] = useState([]);
   const [consumePlan, setConsumePlan] = useState(false);
 
@@ -1735,7 +1737,7 @@ export default function App() {
           const lotes = [];
           for (let i = 0; i < guias.length; i += 200) lotes.push(guias.slice(i, i + 200));
           const resultados = await Promise.all(
-            lotes.map((lote) => supabase.from("pedidos").select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable, cobro_abonado").in("numero_guia", lote))
+            lotes.map((lote) => supabase.from("pedidos").select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable, cobro_abonado").in("numero_guia", lote).or("consume_plan.is.null,consume_plan.eq.false"))
           );
           resultados.forEach(({ data }) => { pp = pp.concat(data || []); });
         }
@@ -4458,7 +4460,9 @@ export default function App() {
       }
       const mapEnt = {};
       pagoNo.forEach((e) => { if (e.guide) mapEnt[e.guide] = e; });
+      // Los pedidos con plan prepago no se cobran aparte (los cubre la factura del plan).
       const lista = peds
+        .filter((p) => !p.consume_plan)
         .map((p) => ({ pedido: p, entrega: mapEnt[p.numero_guia] || null }))
         .sort((a, b) => new Date(b.entrega?.gestionado_en || 0) - new Date(a.entrega?.gestionado_en || 0));
       setCobranzas(lista);
@@ -5112,6 +5116,7 @@ export default function App() {
     setBuscarCliente("");
     setDomicilioId("");
     setPlanPrepago(null);
+    setPlanPedidos([]);
     setConsumePlan(false);
     setAvisoRepetir("");
     setAvisoDeuda(null);
@@ -5124,7 +5129,7 @@ export default function App() {
 
     const [dom, plan, dc] = await Promise.all([
       supabase.from("domicilios").select("*").eq("cliente_id", c.id).order("es_principal", { ascending: false }),
-      supabase.from("planes_contratados").select("*").eq("cliente_id", c.id).eq("tipo", "prepago").eq("estado", "activo"),
+      supabase.from("planes_contratados").select("*").eq("cliente_id", c.id).eq("tipo", "prepago").in("estado", ["activo", "agotado"]).order("created_at", { ascending: false }),
       supabase.from("descuentos_cliente").select("*").eq("cliente_id", c.id).eq("activo", true),
     ]);
 
@@ -5138,9 +5143,17 @@ export default function App() {
       doms[0];
     if (elegido) setDomicilioId(elegido.id);
 
-    // Plan prepago con saldo disponible
-    const conSaldo = (plan.data || []).find((p) => (p.unidades_saldo ?? 0) > 0);
-    setPlanPrepago(conSaldo || null);
+    // Plan prepago vigente (activo o ya consumido) + sus condiciones del catálogo
+    // y los pedidos que ya descontaron del plan (para el cupo del mes).
+    const planCli = (plan.data || [])[0] || null;
+    if (planCli) {
+      const [cat, pp] = await Promise.all([
+        supabase.from("planes_catalogo").select("*").eq("codigo", planCli.plan_codigo).maybeSingle(),
+        supabase.from("pedidos").select("id, numero_guia, plan_periodo, plan_unidades").eq("plan_contratado_id", planCli.id).eq("consume_plan", true),
+      ]);
+      setPlanPrepago({ ...planCli, cat: cat.data || {} });
+      setPlanPedidos(pp.data || []);
+    }
 
     setDescCliente(dc.data || []);
     // Abonos únicos (p. ej. devolución de un cobro): se cargan solos en el pedido
@@ -5156,7 +5169,8 @@ export default function App() {
       const { data: pp } = await supabase
         .from("pedidos")
         .select("numero_guia, monto_total, cobro_cobrado, cobro_incobrable, cobro_abonado")
-        .eq("cliente_id", c.id);
+        .eq("cliente_id", c.id)
+        .or("consume_plan.is.null,consume_plan.eq.false"); // pedidos de plan prepago: se pagan con la factura del plan
       const guias = (pp || []).filter((x) => x.numero_guia && !x.cobro_cobrado && !x.cobro_incobrable).map((x) => x.numero_guia);
       if (guias.length) {
         const { data: ents } = await supabase.from("dt_entregas").select("*").in("guide", guias);
@@ -5449,10 +5463,61 @@ export default function App() {
     return prod && prod.codigo === "R20" ? s + (Number(it.cantidad) || 0) : s;
   }, 0);
 
-  // Si consume plan, el medio de pago es Plan PrePago.
+  // ── Reglas del plan prepago (parametrizadas en planes_catalogo) ──
+  // Cupo por mes calendario de la entrega: máx. N recargas y máx. M pedidos,
+  // con mínimo K recargas por pedido. Lo que excede se cobra a precio excedente.
+  const planInfo = (() => {
+    if (!planPrepago) return null;
+    const cat = planPrepago.cat || {};
+    const maxMes = cat.max_unidades_mes ?? 4;
+    const minPed = cat.min_unidades_pedido ?? 2;
+    const maxPedMes = cat.max_pedidos_mes ?? 2;
+    const precioExc = cat.precio_excedente ?? 2500;
+    const precioPlan = cat.precio_unitario ?? null;
+    const periodo = (fechaMin ? String(fechaMin).slice(0, 7) : hoyCL().slice(0, 7)) + "-01";
+    const delMes = planPedidos.filter((p) => String(p.plan_periodo || "").slice(0, 10) === periodo);
+    const unidadesMes = delMes.reduce((s, p) => s + (Number(p.plan_unidades) || 0), 0);
+    const pedidosMes = delMes.length;
+    const saldo = planPrepago.unidades_saldo ?? 0;
+    const fechaEntrega = String(fechaMin || hoyCL()).slice(0, 10);
+    const vencido = !!planPrepago.fecha_vencimiento && planPrepago.fecha_vencimiento < fechaEntrega;
+    const cupoMes = Math.max(0, Math.min(maxMes - unidadesMes, saldo));
+    let bloqueo = "";
+    if (vencido) bloqueo = `El plan venció el ${fechaCLTexto(planPrepago.fecha_vencimiento)}: las recargas que no se usaron vencieron con el plan.`;
+    else if (saldo <= 0) bloqueo = "Plan ya consumido: se le informa al cliente que completó sus recargas.";
+    else if (pedidosMes >= maxPedMes) bloqueo = `Ya hizo ${pedidosMes} pedido(s) con el plan este mes (máximo ${maxPedMes}).`;
+    else if (unidadesMes >= maxMes) bloqueo = `Ya usó las ${maxMes} recargas del mes.`;
+    const nomMes = new Date(periodo + "T12:00:00").toLocaleDateString("es-CL", { month: "long" });
+    return { maxMes, minPed, maxPedMes, precioExc, precioPlan, periodo, nomMes, unidadesMes, pedidosMes, saldo, cupoMes, bloqueo, vencido };
+  })();
+
+  // Si el plan no se puede usar en este pedido, se desmarca solo.
   useEffect(() => {
-    if (consumePlan) setTipoPago("Plan PrePago");
-  }, [consumePlan]);
+    if (consumePlan && planInfo?.bloqueo) setConsumePlan(false);
+  }, [planInfo?.bloqueo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Si consume plan, el medio de pago es Plan PrePago y las recargas van al precio del plan.
+  useEffect(() => {
+    if (consumePlan) {
+      setTipoPago("Plan PrePago");
+      const pu = planInfo?.precioPlan;
+      if (pu) setItems((prev) => prev.map((it) => {
+        const prod = productos.find((p) => p.id === it.producto_id);
+        return prod && prod.codigo === "R20" ? { ...it, precio_unit: pu } : it;
+      }));
+    } else if (tipoPago === "Plan PrePago") {
+      setTipoPago("Por Cobrar");
+    }
+  }, [consumePlan]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Recargas fuera del plan: se cobran al precio excedente.
+  function aplicarPrecioExcedente() {
+    const pu = planInfo?.precioExc || 2500;
+    setItems((prev) => prev.map((it) => {
+      const prod = productos.find((p) => p.id === it.producto_id);
+      return prod && prod.codigo === "R20" ? { ...it, precio_unit: pu } : it;
+    }));
+  }
 
   // ── Validación ─────────────────────────────────────────────
   const esPedidoCompra = items.some((it) => {
@@ -5485,8 +5550,15 @@ export default function App() {
       return "Las compras ya no se ingresan como pedido: regístrala en el menú Compras (no se envía a DispatchTrack).";
     if (esPedidoCompra && CAMPOS_PRECIO_PROV.some(({ k }) => Number(compraDet[k]) < 0))
       return "Las cantidades de la compra no pueden ser negativas.";
-    if (consumePlan && planPrepago && unidadesPlan > (planPrepago.unidades_saldo ?? 0))
-      return `El plan tiene ${planPrepago.unidades_saldo} recargas de saldo y el pedido consume ${unidadesPlan}.`;
+    if (consumePlan && planInfo) {
+      if (planInfo.bloqueo) return "Plan prepago: " + planInfo.bloqueo + ` Este pedido se cobra a $${planInfo.precioExc.toLocaleString("es-CL")} por recarga.`;
+      if (unidadesPlan < planInfo.minPed)
+        return `Plan prepago: el mínimo por pedido es ${planInfo.minPed} recargas. Un pedido de ${unidadesPlan} no usa el plan y se cobra a $${planInfo.precioExc.toLocaleString("es-CL")} por recarga.`;
+      if (unidadesPlan > planInfo.cupoMes)
+        return `Plan prepago: este mes el plan cubre ${planInfo.cupoMes} recarga(s) más. Deja ${planInfo.cupoMes} en este pedido y las ${unidadesPlan - planInfo.cupoMes} restantes van en un pedido aparte a $${planInfo.precioExc.toLocaleString("es-CL")} c/u.`;
+      if (items.some((it) => { const pr = productos.find((p) => p.id === it.producto_id); return !pr || pr.codigo !== "R20"; }))
+        return "Plan prepago: el pedido con plan lleva solo recargas R20. Otros productos van en un pedido aparte.";
+    }
     return "";
   }
   const errorValidacion = validar();
@@ -5615,6 +5687,12 @@ export default function App() {
         nro_jumpseller: nroDte.trim() || null,
         plan_contratado_id: consumePlan && planPrepago ? planPrepago.id : null,
         consume_plan: consumePlan && !!planPrepago,
+        // Mes del plan al que se imputa (mes de la entrega) y recargas que consume.
+        // El consumo del plan lo recalcula la base (trigger) con estos campos.
+        plan_periodo: consumePlan && planInfo ? planInfo.periodo : null,
+        plan_unidades: consumePlan && planPrepago ? unidadesPlan : 0,
+        // La factura es la del plan: el pedido no se factura ni se cobra aparte.
+        ...(consumePlan && planPrepago ? { factura_no_requerida: true } : {}),
         ...(esPedidoCompra ? {
           compra_proveedor: compraDet.proveedor.trim() || null,
           compra_recarga_20: Number(compraDet.recarga_20) || 0,
@@ -5689,13 +5767,10 @@ export default function App() {
 
       // 4) Consumo de saldo del plan prepago
       let avisoPlan = "";
-      if (cabecera.consume_plan && unidadesPlan > 0) {
-        const nuevoConsumo = (planPrepago.unidades_consumidas || 0) + unidadesPlan;
-        const { error: ePlan } = await supabase
-          .from("planes_contratados")
-          .update({ unidades_consumidas: nuevoConsumo })
-          .eq("id", planPrepago.id);
-        if (ePlan) avisoPlan = " (no se pudo descontar el saldo del plan: revisar permisos)";
+      // (lo descuenta la base automáticamente con plan_unidades; aquí solo se informa)
+      if (cabecera.consume_plan && unidadesPlan > 0 && planInfo) {
+        const consumidas = (planPrepago.unidades_consumidas || 0) + unidadesPlan;
+        avisoPlan = ` Plan prepago: ${consumidas} de ${planPrepago.unidades_compradas} recargas consumidas.`;
       }
 
       // 5) Envío a DispatchTrack vía el puente (best-effort).
@@ -5727,7 +5802,10 @@ export default function App() {
 
       // 6) Mensaje de confirmación + correo al cliente (best-effort)
       const guia = pedido.numero_guia;
-      const mensaje = mensajeConfirmacion(guia, cliente?.nombre);
+      const mensaje = mensajeConfirmacion(guia, cliente?.nombre)
+        + (cabecera.consume_plan && planPrepago
+          ? `\n\nPlan prepago: este pedido usa ${unidadesPlan} recargas de tu plan. Llevas ${(planPrepago.unidades_consumidas || 0) + unidadesPlan} de ${planPrepago.unidades_compradas} recargas consumidas.`
+          : "");
       const emailDestino = emailValido(cliente?.email) ? cliente.email.trim() : null;
 
       // El correo de confirmación lo envía la base de datos al crear el pedido
@@ -5737,7 +5815,7 @@ export default function App() {
         || lineas.some((l) => /^compra/i.test(String(l.nombre || "")))
         || esFine || esFineMini;
       const emailEnviado = !!emailDestino && !pedidoInterno;
-      setConfirma({ guia, mensaje, emailEnviado, emailDestino, pedidoInterno, sync });
+      setConfirma({ guia, mensaje, emailEnviado, emailDestino, pedidoInterno, sync, planTexto: avisoPlan.trim() });
       setVista("confirmacion");
 
       // Documento inmediato: refrescamos la alerta al tiro.
@@ -5755,6 +5833,7 @@ export default function App() {
       setCliente(null);
       setDomicilioId("");
       setPlanPrepago(null);
+      setPlanPedidos([]);
       setConsumePlan(false);
       setResultado(null);
       setNumeroReservado(null);
@@ -8953,6 +9032,7 @@ export default function App() {
               <h2>Pedido {confirma.guia} ingresado</h2>
             </div>
             <pre className="aq-confirm-msg">{confirma.mensaje}</pre>
+            {confirma.planTexto && <p className="aq-plan-ok">{confirma.planTexto}</p>}
             <div className={"aq-email-line " + (confirma.emailEnviado ? "ok" : confirma.emailDestino ? "warn" : "muted")}>
               {confirma.pedidoInterno
                 ? "Pedido interno (compra, Fine o monto $0): no se envía correo al cliente."
@@ -9897,21 +9977,41 @@ export default function App() {
                 </section>
 
                 {/* Plan prepago */}
-                {planPrepago && (
-                  <section className="aq-card aq-plan">
-                    <h2>Plan prepago activo</h2>
-                    <p>
-                      Saldo disponible: <strong>{planPrepago.unidades_saldo} recargas</strong>
-                      {planPrepago.fecha_vencimiento ? ` · vence ${planPrepago.fecha_vencimiento}` : ""}
+                {planPrepago && planInfo && (
+                  <section className={"aq-card aq-plan" + (planInfo.bloqueo ? " aq-plan-off" : "")}>
+                    <div className="aq-plan-head">
+                      <span className="aq-plan-tag">Cliente con plan prepago</span>
+                      <strong>{planPrepago.cat?.nombre || planPrepago.plan_codigo}</strong>
+                    </div>
+                    <div className="aq-plan-nums">
+                      <div><b>{planPrepago.unidades_consumidas || 0} de {planPrepago.unidades_compradas}</b><span>recargas consumidas</span></div>
+                      <div><b>{planInfo.unidadesMes} de {planInfo.maxMes}</b><span>recargas en {planInfo.nomMes}</span></div>
+                      <div><b>{planInfo.pedidosMes} de {planInfo.maxPedMes}</b><span>pedidos en {planInfo.nomMes}</span></div>
+                    </div>
+                    <p className="aq-plan-reglas">
+                      Mínimo {planInfo.minPed} recargas por pedido · máximo {planInfo.maxMes} al mes en {planInfo.maxPedMes} pedidos
+                      {planPrepago.fecha_vencimiento ? ` · vence ${fechaCLTexto(planPrepago.fecha_vencimiento)}` : ""}
+                      {" · "}fuera del plan: ${planInfo.precioExc.toLocaleString("es-CL")} por recarga
                     </p>
-                    <label className="aq-check">
-                      <input type="checkbox" checked={consumePlan} onChange={(e) => setConsumePlan(e.target.checked)} />
-                      Consumir saldo del plan en este pedido
-                    </label>
-                    {consumePlan && (
-                      <p className="aq-muted">
-                        Este pedido descuenta <strong>{unidadesPlan}</strong> recarga(s) R20 del saldo.
-                      </p>
+                    {planInfo.bloqueo ? (
+                      <div className="aq-plan-alerta">
+                        <p><strong>{planInfo.bloqueo}</strong> Este pedido no usa el plan: las recargas se cobran a ${planInfo.precioExc.toLocaleString("es-CL")}.</p>
+                        <button type="button" className="aq-btn-sec" onClick={aplicarPrecioExcedente}>Aplicar ${planInfo.precioExc.toLocaleString("es-CL")} a las recargas</button>
+                      </div>
+                    ) : (
+                      <>
+                        <label className="aq-check">
+                          <input type="checkbox" checked={consumePlan} onChange={(e) => setConsumePlan(e.target.checked)} />
+                          Descontar este pedido del plan (quedan {planInfo.cupoMes} recarga(s) disponibles en {planInfo.nomMes})
+                        </label>
+                        {consumePlan ? (
+                          <p className="aq-muted">
+                            Este pedido descuenta <strong>{unidadesPlan}</strong> recarga(s) R20. Queda como "Plan PrePago": no se factura ni se cobra aparte.
+                          </p>
+                        ) : unidadesPlan > 0 && unidadesPlan < planInfo.minPed ? (
+                          <p className="aq-muted">Un pedido de {unidadesPlan} recarga no usa el plan (mínimo {planInfo.minPed}): se cobra a ${planInfo.precioExc.toLocaleString("es-CL")}.</p>
+                        ) : null}
+                      </>
                     )}
                   </section>
                 )}
@@ -10366,6 +10466,19 @@ input:focus, select:focus, textarea:focus { outline:2px solid var(--blue); outli
 .aq-link { background:none; border:none; color:var(--blue); font:inherit; cursor:pointer; text-decoration:underline; }
 .aq-plan { border-color:var(--blue); background:#f3f8fc; }
 .aq-plan p { margin:0 0 10px; font-size:14px; }
+.aq-plan-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+.aq-plan-head strong { color:var(--navy, #1B2F6E); font-size:16px; }
+.aq-plan-tag { background:var(--blue, #1d6fd8); color:#fff; font-size:12px; font-weight:700; padding:3px 10px; border-radius:999px; letter-spacing:.3px; }
+.aq-plan-nums { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:10px; }
+.aq-plan-nums div { background:#fff; border:1px solid #d6e4f2; border-radius:10px; padding:8px 10px; }
+.aq-plan-nums b { display:block; font-size:18px; color:var(--navy, #1B2F6E); }
+.aq-plan-nums span { font-size:12px; color:#5b7490; }
+.aq-plan-reglas { font-size:12.5px !important; color:#5b7490; }
+.aq-plan-alerta { background:#fff6e5; border:1px solid #f0c36d; border-radius:10px; padding:10px 12px; }
+.aq-plan-alerta p { color:#7a4b00; }
+.aq-plan-off { border-color:#f0c36d; }
+.aq-plan-ok { background:#eaf3ff; border-left:4px solid var(--blue, #1d6fd8); padding:8px 12px; border-radius:6px; font-size:14px; }
+@media (max-width:600px){ .aq-plan-nums { grid-template-columns:1fr 1fr 1fr; } .aq-plan-nums b { font-size:15px; } }
 .aq-check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
 .aq-check input { width:auto; }
 .aq-items { display:flex; flex-direction:column; gap:8px; }
