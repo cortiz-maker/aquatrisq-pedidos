@@ -3,6 +3,7 @@ import { supabase } from "./supabaseClient.js";
 import { PUENTE_URL, SUPABASE_URL } from "./config.js";
 import Compras from "./Compras.jsx";
 import Planes, { PlanFactura, PlanClienteFicha } from "./PlanPrepago.jsx";
+import Habitos, { habitosHabilitado } from "./Habitos.jsx";
 import Asistente, { asistenteHabilitado } from "./Asistente.jsx";
 import InicioOrbital, { BotonNuevoPedido, BarraCompacta } from "./InicioOrbital.jsx";
 
@@ -1175,7 +1176,7 @@ export default function App() {
   const [resultado, setResultado] = useState(null); // { ok, guia, sync, msg }
 
   // Navegación entre vistas: inicio (dashboard) | nuevo | mantenedor | confirmacion
-  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras", "hub", "planes"];
+  const VISTAS_PERSISTIBLES = ["inicio", "nuevo", "mantenedor", "cobranzas", "deudasprov", "cotizaciones", "facturas", "boletas", "bidones", "sumup", "carga", "compras", "hub", "planes", "habitos"];
   const [vista, setVista] = useState(() => {
     try {
       const guardada = sessionStorage.getItem("aq_vista");
@@ -6216,6 +6217,9 @@ export default function App() {
             {rol !== "distribuidor" && (
               <button className={vista === "planes" ? "on" : ""} onClick={() => setVista("planes")}>Planes</button>
             )}
+            {habitosHabilitado(rol) && (
+              <button className={vista === "habitos" ? "on" : ""} onClick={() => setVista("habitos")}>Oportunidades</button>
+            )}
             {(rol === "admin" || rol === "operador" || puedeFine) && (
               <button className={vista === "deudasprov" ? "on" : ""} onClick={() => setVista("deudasprov")}>{rol === "gerencial" ? "Proveedores · Fine" : "Pagos proveedor"}</button>
             )}
@@ -7820,6 +7824,9 @@ export default function App() {
         )}
         {credsListas && vista === "planes" && rol !== "distribuidor" && (
           <Planes rol={rol} />
+        )}
+        {credsListas && vista === "habitos" && habitosHabilitado(rol) && (
+          <Habitos />
         )}
         {credsListas && vista === "compras" && (
           <Compras rol={rol} perfilNombre={perfilNombre} distChofer={distChofer} CLP={CLP} />
