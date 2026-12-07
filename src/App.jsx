@@ -1421,6 +1421,9 @@ export default function App() {
   const [mesExportCob, setMesExportCob] = useState(() => new Date().toLocaleDateString("en-CA", { timeZone: "America/Santiago" }).slice(0, 7));
   const [exportandoCob, setExportandoCob] = useState(false);
   const [fechaPagoEdit, setFechaPagoEdit] = useState({});    // pedidoId -> fecha en edición (cobros ya marcados)
+  // Pago consolidado: una sola transferencia/factura que paga varios pedidos del mismo cliente.
+  // { clienteId, sel: {pedidoId: bool}, fecha, medio, cuenta, archivo, docNumero }
+  const [pagoGrupal, setPagoGrupal] = useState(null);
 
   // Mantenedor de productos (admin)
   const [productosAll, setProductosAll] = useState([]);
@@ -4501,7 +4504,9 @@ export default function App() {
     }
     let motivoAnulacion = "";
     if (campo === "cobro_cobrado" && pedido.cobro_cobrado) {
-      const m = window.prompt(`¿Dejar ${pedido.numero_guia || "este pedido"} como NO pagado?\n\nEl pago registrado no se borra: queda ANULADO en el historial de movimientos.\nIndica el motivo:`, "");
+      const hermanos = pedido.cobro_pago_grupo_id ? (cobranzas || []).map((x) => x.pedido).filter((x) => x.cobro_pago_grupo_id === pedido.cobro_pago_grupo_id) : [];
+      const extraGrupo = hermanos.length > 1 ? `\n\nEste pedido es parte de un PAGO CONSOLIDADO (${hermanos.map((x) => x.numero_guia).join(", ")}). Se anulará el pago completo y TODOS esos pedidos quedarán como No pagado.` : "";
+      const m = window.prompt(`¿Dejar ${pedido.numero_guia || "este pedido"} como NO pagado?\n\nEl pago registrado no se borra: queda ANULADO en el historial de movimientos.${extraGrupo}\nIndica el motivo:`, "");
       if (m === null) return;
       motivoAnulacion = m.trim() || "Sin motivo indicado";
     }
@@ -4514,10 +4519,19 @@ export default function App() {
       if (campo === "cobro_cobrado" && !nuevo) {
         patch.cobro_respaldo_path = null; patch.cobro_fecha_pago = null;
         patch.cobro_medio_pago = null; patch.cobro_cuenta_id = null;
-        const { error: eAn } = await supabase.from("cobros_movimientos")
-          .update({ anulado: true, anulado_por: perfilNombre || null, anulado_en: new Date().toISOString(), motivo_anulacion: motivoAnulacion })
-          .eq("pedido_id", pedido.id).eq("anulado", false);
+        const grupo = pedido.cobro_pago_grupo_id || null;
+        patch.cobro_pago_grupo_id = null;
+        const qAn = supabase.from("cobros_movimientos")
+          .update({ anulado: true, anulado_por: perfilNombre || null, anulado_en: new Date().toISOString(), motivo_anulacion: motivoAnulacion });
+        const { error: eAn } = grupo ? await qAn.eq("pago_grupo_id", grupo).eq("anulado", false) : await qAn.eq("pedido_id", pedido.id).eq("anulado", false);
         if (eAn) throw eAn;
+        if (grupo) {
+          const { data: afect, error: eG } = await supabase.from("pedidos").update(patch).eq("cobro_pago_grupo_id", grupo).select("id");
+          if (eG) throw eG;
+          (afect || []).forEach((x) => actualizarCobranzaLocal(x.id, patch));
+          setOkCob(`Pago consolidado anulado: ${(afect || []).length} pedido(s) quedaron No pagado.`);
+          return;
+        }
       }
       const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
       if (error) throw error;
@@ -4598,6 +4612,98 @@ export default function App() {
       setGuardandoCob("");
     }
   }
+  // ── Pago consolidado ──
+  // Varios pedidos del mismo cliente pagados con UNA sola transferencia
+  // (normalmente porque se facturaron juntos). Se registra como un solo pago:
+  // un comprobante, una fecha, un medio y una cuenta; en cobros_movimientos
+  // queda una línea por pedido (para no romper anulaciones ni reportes) unidas
+  // por el mismo pago_grupo_id y con el total del pago.
+  function abrirPagoGrupal(g) {
+    const sel = {};
+    g.orders.forEach(({ pedido: p }) => { if (!p.cobro_cobrado && !p.cobro_incobrable) sel[p.id] = true; });
+    const docs = [...new Set(g.orders.map(({ pedido: p }) => p.numero_documento_emitido).filter(Boolean))];
+    setPagoGrupal({
+      clienteId: g.clienteId, sel, fecha: hoyCL(), medio: "transferencia",
+      cuenta: cuentaPorMedio("transferencia"), archivo: null, docNumero: docs.length === 1 ? String(docs[0]) : "",
+    });
+    if (!cuentasDinero.length) cargarCuentasDinero().then((l) => setPagoGrupal((prev) => prev ? { ...prev, cuenta: cuentaPorMedio(prev.medio, l) } : prev));
+    setCobroRespaldoPedido(null);
+    setErrorCob(""); setOkCob("");
+  }
+  async function confirmarPagoGrupal(g) {
+    const pg = pagoGrupal;
+    if (!pg) return;
+    const peds = g.orders.map((o) => o.pedido).filter((p) => pg.sel[p.id] && !p.cobro_cobrado && !p.cobro_incobrable);
+    if (peds.length < 2) { setErrorCob("Selecciona al menos 2 pedidos para el pago consolidado (para uno solo usa Marcar pagado)."); return; }
+    if (!pg.medio) { setErrorCob("Indica el medio de pago."); return; }
+    if (!pg.cuenta) { setErrorCob("Indica la cuenta donde entró el dinero."); return; }
+    const fechaReal = pg.fecha || hoyCL();
+    if (fechaReal > hoyCL()) { setErrorCob("La fecha del pago no puede ser futura."); return; }
+    const total = peds.reduce((s, p) => s + (Number(p.monto_total) || 0), 0);
+    const cuentaNom = cuentasDinero.find((c) => String(c.id) === String(pg.cuenta))?.nombre || "";
+    const nombreCli = clientePorId[g.clienteId]?.nombre || "";
+    const resumen = `${nombreCli}\nPedidos (${peds.length}): ${peds.map((p) => p.numero_guia || "—").join(", ")}\nTotal: ${CLP(total)}${pg.docNumero ? "\nFactura N° " + pg.docNumero : ""}\nFecha del pago: ${fechaCLTexto(fechaReal)}\nMedio: ${medioPagoLabel(pg.medio)} → ${cuentaNom}`;
+    const ok = pg.archivo
+      ? window.confirm(`¿Registrar UN SOLO PAGO por estos pedidos?\n\n${resumen}\nComprobante: ${pg.archivo.name}`)
+      : window.confirm(`⚠ Vas a registrar un pago consolidado SIN COMPROBANTE.\n\n${resumen}\n\nSolo confírmalo si verificaste la transferencia. ¿Continuar sin respaldo?`);
+    if (!ok) return;
+    setGuardandoCob("grupo-" + g.clienteId);
+    setErrorCob(""); setOkCob("");
+    const grupoId = (crypto?.randomUUID && crypto.randomUUID()) || ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (Math.random() * 16) >> (c / 4)).toString(16));
+    try {
+      let path = null;
+      if (pg.archivo) {
+        const ext = (pg.archivo.name.split(".").pop() || "jpg").toLowerCase();
+        path = `pago-${grupoId}-${Date.now()}.${ext}`;
+        const up = await supabase.storage.from("respaldos-cobro")
+          .upload(path, pg.archivo, { upsert: false, contentType: pg.archivo.type || "application/octet-stream" });
+        if (up.error) throw up.error;
+      }
+      const filas = peds.map((p) => ({
+        pedido_id: p.id,
+        numero_guia: p.numero_guia || null,
+        cliente_id: p.cliente_id || null,
+        monto: Number(p.monto_total) || 0,
+        fecha_pago: fechaReal,
+        medio_pago: pg.medio,
+        cuenta_id: Number(pg.cuenta),
+        documento_tipo: p.tipo_documento || (pg.docNumero ? "factura" : null),
+        documento_numero: pg.docNumero || p.numero_documento_emitido || null,
+        respaldo_path: path,
+        registrado_por: perfilNombre || null,
+        pago_grupo_id: grupoId,
+        pago_grupo_total: total,
+        pago_grupo_n: peds.length,
+      }));
+      const { error: eMov } = await supabase.from("cobros_movimientos").insert(filas);
+      if (eMov) throw eMov;
+      const patch = {
+        cobro_cobrado: true,
+        cobro_fecha_pago: fechaReal,
+        cobro_medio_pago: pg.medio,
+        cobro_cuenta_id: Number(pg.cuenta),
+        cobro_at: new Date().toISOString(),
+        cobro_por: perfilNombre || null,
+        cobro_pago_grupo_id: grupoId,
+        ...(path ? { cobro_respaldo_path: path } : {}),
+      };
+      const ids = peds.map((p) => p.id);
+      const { error } = await supabase.from("pedidos").update(patch).in("id", ids);
+      if (error) {
+        await supabase.from("cobros_movimientos")
+          .update({ anulado: true, anulado_en: new Date().toISOString(), motivo_anulacion: "Error al marcar los pedidos del pago consolidado" })
+          .eq("pago_grupo_id", grupoId);
+        throw error;
+      }
+      ids.forEach((id) => actualizarCobranzaLocal(id, patch));
+      setOkCob(`Pago consolidado registrado: ${peds.length} pedidos · ${CLP(total)} (pagó el ${fechaCLTexto(fechaReal)})${path ? " con comprobante" : " · sin comprobante"}.`);
+      setPagoGrupal(null);
+    } catch (e) {
+      setErrorCob(mensajeError(e, "No se pudo registrar el pago consolidado."));
+    } finally {
+      setGuardandoCob("");
+    }
+  }
   // Corrige la fecha REAL de pago de un cobro ya marcado (p. ej. el cliente
   // pagó antes de la entrega y se registró días después).
   async function guardarFechaPagoCobro(pedido, fecha) {
@@ -4607,10 +4713,18 @@ export default function App() {
     setErrorCob(""); setOkCob("");
     try {
       const patch = { cobro_fecha_pago: fecha };
-      const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
-      if (error) throw error;
-      await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq("pedido_id", pedido.id).eq("anulado", false);
-      actualizarCobranzaLocal(pedido.id, patch);
+      const grupo = pedido.cobro_pago_grupo_id || null;
+      if (grupo) {
+        const { data: afect, error } = await supabase.from("pedidos").update(patch).eq("cobro_pago_grupo_id", grupo).select("id");
+        if (error) throw error;
+        await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq("pago_grupo_id", grupo).eq("anulado", false);
+        (afect || []).forEach((x) => actualizarCobranzaLocal(x.id, patch));
+      } else {
+        const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+        if (error) throw error;
+        await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq("pedido_id", pedido.id).eq("anulado", false);
+        actualizarCobranzaLocal(pedido.id, patch);
+      }
       setFechaPagoEdit((prev) => { const n = { ...prev }; delete n[pedido.id]; return n; });
       setOkCob(`${pedido.numero_guia || ""}: fecha de pago actualizada al ${fechaCLTexto(fecha)}.`);
     } catch (e) {
@@ -4631,10 +4745,18 @@ export default function App() {
         .upload(path, archivo, { upsert: false, contentType: archivo.type || "application/octet-stream" });
       if (up.error) throw up.error;
       const patch = { cobro_respaldo_path: path };
-      const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
-      if (error) throw error;
-      await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq("pedido_id", pedido.id).eq("anulado", false);
-      actualizarCobranzaLocal(pedido.id, patch);
+      const grupo = pedido.cobro_pago_grupo_id || null;
+      if (grupo) {
+        const { data: afect, error } = await supabase.from("pedidos").update(patch).eq("cobro_pago_grupo_id", grupo).select("id");
+        if (error) throw error;
+        await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq("pago_grupo_id", grupo).eq("anulado", false);
+        (afect || []).forEach((x) => actualizarCobranzaLocal(x.id, patch));
+      } else {
+        const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+        if (error) throw error;
+        await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq("pedido_id", pedido.id).eq("anulado", false);
+        actualizarCobranzaLocal(pedido.id, patch);
+      }
       setAdjuntoPedido(null); setAdjuntoArchivo(null);
       setOkCob(`${pedido.numero_guia || ""}: comprobante adjuntado.`);
     } catch (e) {
@@ -4663,11 +4785,11 @@ export default function App() {
       const ws = wb.addWorksheet("Movimientos cobro");
       ws.getCell("A1").value = `Aquatrisq · Movimientos de cobro · ${mes}`;
       ws.getCell("A1").font = { name: "Arial", bold: true, size: 12 };
-      const cols = ["ID movimiento", "Fecha pago", "Guía", "Cliente", "RUT", "Monto ($)", "Medio de pago", "Cuenta destino", "Tipo documento", "N° documento", "Comprobante", "Estado", "Registrado por", "Registrado en", "Motivo anulación"];
+      const cols = ["ID movimiento", "Fecha pago", "Guía", "Cliente", "RUT", "Monto ($)", "Medio de pago", "Cuenta destino", "Tipo documento", "N° documento", "Comprobante", "Estado", "Registrado por", "Registrado en", "Motivo anulación", "Pago consolidado"];
       ws.getRow(3).values = cols;
       ws.getRow(3).font = { name: "Arial", bold: true, size: 10, color: { argb: "FFFFFFFF" } };
       ws.getRow(3).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F6FB2" } };
-      [38, 12, 11, 30, 13, 12, 20, 22, 14, 13, 12, 10, 24, 18, 26].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+      [38, 12, 11, 30, 13, 12, 20, 22, 14, 13, 12, 10, 24, 18, 26, 34].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
       (movs || []).forEach((mv, i) => {
         const cli = clientePorId[mv.cliente_id];
         const r = ws.getRow(4 + i);
@@ -4677,6 +4799,7 @@ export default function App() {
           mv.documento_tipo || "", mv.documento_numero || "", mv.respaldo_path ? "Sí" : "No",
           mv.anulado ? "Anulado" : "Vigente", mv.registrado_por || "",
           mv.registrado_en ? new Date(mv.registrado_en).toLocaleString("es-CL") : "", mv.motivo_anulacion || "",
+          mv.pago_grupo_id ? `Sí · ${mv.pago_grupo_n || "?"} pedidos · total ${CLP(Number(mv.pago_grupo_total) || 0)} · ${String(mv.pago_grupo_id).slice(0, 8)}` : "",
         ];
         r.font = { name: "Arial", size: 10, ...(mv.anulado ? { color: { argb: "FF999999" }, strike: true } : {}) };
       });
@@ -9696,6 +9819,72 @@ export default function App() {
                           ) : null}
                         </div>
                       )}
+                      {abierto && filtroCob !== "listanegra" && !enLN && (() => {
+                        const impagos = g.orders.filter(({ pedido: p }) => !p.cobro_cobrado && !p.cobro_incobrable);
+                        if (impagos.length < 2) return null;
+                        const pg = pagoGrupal && pagoGrupal.clienteId === g.clienteId ? pagoGrupal : null;
+                        const procG = guardandoCob === "grupo-" + g.clienteId;
+                        if (!pg) {
+                          return (
+                            <div className="aq-fact-acciones" style={{ margin: "6px 0 8px" }}>
+                              <button className="aq-btn-sec" onClick={() => abrirPagoGrupal(g)}>💳 Registrar un solo pago por varios pedidos</button>
+                              <span className="aq-mini aq-muted">Cuando una transferencia paga varios pedidos (p. ej. una sola factura).</span>
+                            </div>
+                          );
+                        }
+                        const selPeds = impagos.filter(({ pedido: p }) => pg.sel[p.id]).map((o) => o.pedido);
+                        const totalSel = selPeds.reduce((s, p) => s + (Number(p.monto_total) || 0), 0);
+                        const setPg = (patch) => setPagoGrupal((prev) => ({ ...prev, ...patch }));
+                        return (
+                          <div className="aq-pago-grupal">
+                            <strong>Pago consolidado · un solo pago</strong>
+                            <div className="aq-pago-grupal-lista">
+                              {impagos.map(({ pedido: p }) => (
+                                <label key={p.id} className="aq-pago-grupal-item">
+                                  <input type="checkbox" checked={!!pg.sel[p.id]} onChange={(ev) => setPg({ sel: { ...pg.sel, [p.id]: ev.target.checked } })} />
+                                  <span>{p.numero_guia || "—"}</span>
+                                  <span className="aq-tr-monto">{CLP(Number(p.monto_total) || 0)}</span>
+                                </label>
+                              ))}
+                            </div>
+                            <div className="aq-pago-grupal-total">
+                              <span>{selPeds.length} pedido(s) seleccionados</span>
+                              <strong>Total del pago: {CLP(totalSel)}</strong>
+                            </div>
+                            <div className="aq-fact-acciones" style={{ marginTop: 8 }}>
+                              <label className="aq-fecha-pago">
+                                <span>Fecha real del pago</span>
+                                <input type="date" value={pg.fecha} max={hoyCL()} onChange={(ev) => setPg({ fecha: ev.target.value })} />
+                              </label>
+                              <label className="aq-fecha-pago">
+                                <span>Medio</span>
+                                <select value={pg.medio} onChange={(ev) => { const c = cuentaPorMedio(ev.target.value); setPg({ medio: ev.target.value, ...(c ? { cuenta: c } : {}) }); }}>
+                                  {MEDIOS_PAGO.map((m) => <option key={m.v} value={m.v}>{m.l}</option>)}
+                                </select>
+                              </label>
+                              <label className="aq-fecha-pago">
+                                <span>Entró a</span>
+                                <select value={pg.cuenta} onChange={(ev) => setPg({ cuenta: ev.target.value })}>
+                                  <option value="">— Cuenta —</option>
+                                  {cuentasDinero.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                                </select>
+                              </label>
+                              <label className="aq-fecha-pago">
+                                <span>N° factura</span>
+                                <input placeholder="Opcional" value={pg.docNumero} onChange={(ev) => setPg({ docNumero: ev.target.value })} style={{ width: 90 }} />
+                              </label>
+                              <span className="aq-mini aq-muted">Comprobante:</span>
+                              <input type="file" accept="image/*,application/pdf" title="Comprobante de la transferencia (recomendado)" onChange={(ev) => setPg({ archivo: ev.target.files?.[0] || null })} />
+                            </div>
+                            <div className="aq-fact-acciones" style={{ marginTop: 8 }}>
+                              <button className="aq-btn-sec on" disabled={procG || selPeds.length < 2 || !pg.fecha || !pg.medio || !pg.cuenta} onClick={() => confirmarPagoGrupal(g)}>
+                                {procG ? "Guardando…" : `Confirmar pago de ${CLP(totalSel)}`}
+                              </button>
+                              <button className="aq-link" onClick={() => setPagoGrupal(null)}>Cancelar</button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {abierto && (
                         <div className="aq-cob-orders">
                           {g.orders.map(({ pedido: p, entrega: e }) => {
@@ -9729,6 +9918,7 @@ export default function App() {
                                     ? <span className="aq-badge bad">Incobrable{p.incobrable_at ? " · " + new Date(p.incobrable_at).toLocaleDateString("es-CL") : ""}</span>
                                     : <span className={"aq-badge " + (p.cobro_cobrado ? "ok" : "warn")}>{p.cobro_cobrado ? "Pagado" : "No pagado"}</span>}
                                   {p.cobro_cobrado && !p.cobro_incobrable && !p.cobro_respaldo_path && <span className="aq-badge warn">Sin comprobante</span>}
+                                  {p.cobro_cobrado && p.cobro_pago_grupo_id && <span className="aq-badge" title="Pagado junto con otros pedidos en una sola transferencia">Pago consolidado</span>}
                                   {abonadoP > 0 && !p.cobro_cobrado && <span className="aq-badge">Abonado {CLP(abonadoP)} · Saldo {CLP(saldoP)}</span>}
                                 </div>
                                 {cobroRespaldoPedido === p.id && (
@@ -10951,6 +11141,14 @@ input:disabled { background:#f1f3f8; color:var(--muted); cursor:not-allowed; }
 .aq-fecha-pago select { width:auto; }
 .aq-fecha-pago { display:inline-flex; align-items:center; gap:6px; font-size:13px; flex-wrap:wrap; }
 .aq-fecha-pago span { color:var(--muted); }
+.aq-pago-grupal { margin:6px 0 10px; padding:12px; border:1.5px solid #1F6FB2; border-radius:10px; background:#F3F8FD; }
+.aq-pago-grupal > strong { color:#1F6FB2; font-size:14px; }
+.aq-pago-grupal-lista { display:flex; flex-direction:column; gap:4px; margin-top:8px; }
+.aq-pago-grupal-item { display:flex; align-items:center; gap:8px; font-size:13px; padding:4px 6px; background:#fff; border-radius:6px; cursor:pointer; }
+.aq-pago-grupal-item input { width:auto; margin:0; }
+.aq-pago-grupal-item .aq-tr-monto { margin-left:auto; }
+.aq-pago-grupal-total { display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:13px; flex-wrap:wrap; gap:6px; }
+.aq-pago-grupal-total strong { color:#1F6FB2; font-size:15px; }
 @media (max-width: 720px) { .aq-resumen-grid { grid-template-columns:1fr; } }
 .aq-alerta-bidon { background:#e6f1fb; border:1px solid #85b7eb; border-radius:12px; padding:14px 16px; margin-bottom:14px; }
 .aq-alerta-bidon strong { color:#0c447c; display:block; }
