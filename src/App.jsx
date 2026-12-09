@@ -1152,6 +1152,9 @@ export default function App() {
   }
   const [fechaMin, setFechaMin] = useState(() => fechaManana("09:00"));
   const [fechaMax, setFechaMax] = useState(() => fechaManana("17:00"));
+  // Piloto de calendario de reparto (dic-2026): fecha sugerida según la comuna del domicilio.
+  const [fechaSug, setFechaSug] = useState(null);
+  const [fechaManual, setFechaManual] = useState(false);
   // Fecha de entrega: hoy (usada por el perfil distribuidor)
   function fechaHoy(hora) {
     const d = new Date();
@@ -5280,6 +5283,8 @@ export default function App() {
   // ── Al elegir cliente: domicilios + plan + descuentos ──────
   async function elegirCliente(c, domPreseleccionarId) {
     setCliente(c);
+    setFechaManual(false);
+    setFechaSug(null);
     setBuscarCliente("");
     setDomicilioId("");
     setPlanPrepago(null);
@@ -5787,6 +5792,37 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rol, vista, credsListas, distIdentDt, todosDomicilios, clientes, cliente]);
 
+  // Piloto calendario de reparto: al elegir cliente o domicilio se calcula la fecha sugerida
+  // (día de ruta de su comuna, ruta vecina o fuera de ruta) y se propone en Entrega.
+  useEffect(() => {
+    if (vista !== "nuevo" || rol === "distribuidor" || !cliente || !domicilioId) { setFechaSug(null); return; }
+    const dom = domicilios.find((d) => d.id === domicilioId);
+    if (!dom) return;
+    let vivo = true;
+    supabase.rpc("aq_fecha_sugerida", { p_comuna: dom.comuna || "" }).then(({ data, error }) => {
+      if (!vivo || error || !data) return;
+      setFechaSug(data);
+      const f = data.sugerida?.fecha || (data.modo !== "calendario" ? null : null);
+      if (f && !fechaManual) { setFechaMin(f + "T09:00"); setFechaMax(f + "T17:00"); }
+    });
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vista, rol, cliente?.id, domicilioId, domicilios]);
+  function elegirFechaReparto(f) {
+    setFechaMin(f + "T09:00"); setFechaMax(f + "T17:00"); setFechaManual(false);
+  }
+  // Cómo quedó la fecha elegida respecto del calendario (se guarda en el pedido para medir el piloto).
+  function motivoReparto() {
+    if (!fechaSug) return null;
+    if (fechaSug.modo === "a_pedido") return "a_pedido";
+    if (fechaSug.modo !== "calendario") return "sin_calendario";
+    const f = String(fechaMin || "").slice(0, 10);
+    const op = (fechaSug.opciones || []).find((o) => o.fecha === f);
+    if (op) return op.motivo;
+    if (fechaSug.sugerida?.motivo === "fuera_de_ruta" && fechaSug.sugerida.fecha === f) return "fuera_de_ruta";
+    return "manual";
+  }
+
   // Distribuidor: su nombre de chofer es SIEMPRE el autor del pedido.
   useEffect(() => {
     if (rol === "distribuidor" && distChofer) setCreadoPor(distChofer);
@@ -5829,6 +5865,7 @@ export default function App() {
         ...(numeroReservado ? { numero_guia: numeroReservado } : {}),
         fecha_min_entrega: fechaMin ? new Date(fechaMin).toISOString() : null,
         fecha_max_entrega: fechaMax ? new Date(fechaMax).toISOString() : null,
+        reparto_motivo: motivoReparto(),
         marca: marca || null,
         tipo_pago: esPedidoRetiro ? "Pedido Pagado" : tipoPago,
         por_cobrar: !esPedidoRetiro && tipoPago === "Por Cobrar",
@@ -10158,7 +10195,7 @@ export default function App() {
             )}
 
             {/* Resumen del cliente: deuda, comportamiento de pago y bidones en un solo vistazo */}
-            {cliente && !cliente.lista_negra && (avisoDeuda || semaforoCli || avisoBidones) && (
+            {cliente && !cliente.lista_negra && rol !== "distribuidor" && (
               <section className={"aq-card aq-resumen-cli" + (semaforoCli?.moroso ? " moroso" : "")}>
                 <div className="aq-resumen-head">
                   <h2>Resumen del cliente</h2>
@@ -10183,7 +10220,56 @@ export default function App() {
                     <strong>{avisoBidones ? `${avisoBidones.cantidad} bidón(es)` : "Ninguno"}</strong>
                     <em>{avisoBidones ? `${avisoBidones.detalle.length} entrega(s) · hasta ${avisoBidones.detalle[0]?.dias ?? 0} día(s)` : "No tiene envases pendientes"}</em>
                   </div>
+                  <div className={"aq-resumen-tile " + (planPrepago ? "info" : "")}>
+                    <span className="aq-resumen-lbl">Plan</span>
+                    <strong>{planPrepago ? (planPrepago.cat?.nombre || planPrepago.plan_codigo) : "Sin plan"}</strong>
+                    <em>{planPrepago
+                      ? `Consumido ${Number(planPrepago.unidades_consumidas) || 0} de ${Number(planPrepago.unidades_compradas) || 0}${planPrepago.fecha_vencimiento ? " · vence " + fechaCLTexto(planPrepago.fecha_vencimiento) : ""} · se descuenta del plan`
+                      : "Pedido normal"}</em>
+                  </div>
+                  {(() => {
+                    const fs = fechaSug;
+                    const dias = ["", "lunes", "martes", "miércoles", "jueves", "viernes"];
+                    const fmt = (f) => f ? new Date(f + "T12:00:00").toLocaleDateString("es-CL", { weekday: "short", day: "2-digit", month: "short" }) : "—";
+                    if (!fs) return (
+                      <div className="aq-resumen-tile"><span className="aq-resumen-lbl">Entrega sugerida</span><strong>—</strong><em>Elige el domicilio</em></div>
+                    );
+                    if (fs.modo !== "calendario") return (
+                      <div className="aq-resumen-tile ok">
+                        <span className="aq-resumen-lbl">Entrega · {fs.comuna || "sin comuna"}</span>
+                        <strong>{fs.modo === "a_pedido" ? "A pedido" : "Sin calendario"}</strong>
+                        <em>{fs.modo === "a_pedido" ? "Fuera del calendario: entrega inmediata" : "La comuna no tiene día de ruta asignado"}</em>
+                      </div>
+                    );
+                    const sg = fs.sugerida || {};
+                    const cls = { ruta: "ok", vecina: "info", fuera_de_ruta: "warn" }[sg.motivo] || "";
+                    const etiqueta = { ruta: "Día de ruta", vecina: "Ruta vecina", fuera_de_ruta: "Fuera de ruta" }[sg.motivo] || "";
+                    return (
+                      <div className={"aq-resumen-tile " + cls}>
+                        <span className="aq-resumen-lbl">Entrega sugerida · {fs.comuna}</span>
+                        <strong>{fmt(sg.fecha)}</strong>
+                        <em>{etiqueta}{sg.detalle && sg.motivo !== "ruta" ? " · " + sg.detalle : ""}{sg.carga != null ? ` · ${sg.carga}/${fs.capacidad} bidones agendados` : ""}</em>
+                        <em>Su ruta: {dias[fs.dia_ruta] || "—"} (próxima {fmt(fs.proxima_ruta)}) · corte {fs.hora_corte}</em>
+                      </div>
+                    );
+                  })()}
                 </div>
+                {fechaSug?.modo === "calendario" && (fechaSug.opciones || []).length > 0 && (
+                  <div className="aq-reparto-opc">
+                    <span>Fechas posibles (máx. 2 días hábiles):</span>
+                    {(fechaSug.opciones || []).map((o) => (
+                      <button key={o.fecha} type="button"
+                        className={"aq-btn-sec" + (String(fechaMin || "").slice(0, 10) === o.fecha ? " on" : "")}
+                        onClick={() => elegirFechaReparto(o.fecha)}
+                        title={o.detalle}>
+                        {new Date(o.fecha + "T12:00:00").toLocaleDateString("es-CL", { weekday: "short", day: "2-digit" })} · {o.motivo === "ruta" ? "su ruta" : "vecina"} ({o.carga}/{fechaSug.capacidad})
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {fechaSug?.sugerida?.motivo === "fuera_de_ruta" && (
+                  <p className="aq-resumen-nota">Piloto: no hay ruta de su comuna ni vecina dentro de 2 días hábiles. Se propone el primer día hábil y quedará registrado como excepción.</p>
+                )}
 
                 {semaforoCli?.moroso && (
                   <p className="aq-resumen-nota bad">
@@ -10484,11 +10570,11 @@ export default function App() {
                   <div className="aq-grid">
                     <label>
                       Desde
-                      <input type="datetime-local" value={fechaMin} onChange={(e) => setFechaMin(e.target.value)} />
+                      <input type="datetime-local" value={fechaMin} onChange={(e) => { setFechaMin(e.target.value); setFechaManual(true); }} />
                     </label>
                     <label>
                       Hasta
-                      <input type="datetime-local" value={fechaMax} onChange={(e) => setFechaMax(e.target.value)} />
+                      <input type="datetime-local" value={fechaMax} onChange={(e) => { setFechaMax(e.target.value); setFechaManual(true); }} />
                     </label>
                     <label>
                       Chofer
@@ -11156,7 +11242,8 @@ input:disabled { background:#f1f3f8; color:var(--muted); cursor:not-allowed; }
 .aq-resumen-head { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
 .aq-resumen-head h2 { margin:0; }
 .aq-resumen-tag { background:#fdecea; color:#b42318; border:1px solid #f3b4ad; font-size:12px; font-weight:700; padding:4px 10px; border-radius:999px; white-space:nowrap; }
-.aq-resumen-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+.aq-resumen-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px; }
+.aq-reparto-opc { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px; font-size:12px; color:var(--muted); }
 .aq-resumen-tile { border:1px solid var(--line); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; gap:2px; min-width:0; position:relative; }
 .aq-resumen-cara { position:absolute; top:50%; right:12px; transform:translateY(-50%); font-size:34px; line-height:1; }
 .aq-resumen-tile:has(.aq-resumen-cara) { padding-right:56px; }
