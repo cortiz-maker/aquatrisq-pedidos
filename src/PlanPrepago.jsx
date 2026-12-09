@@ -367,6 +367,7 @@ export default function Planes({ rol }) {
       {visibles.map((p) => {
         const cat = catPorCod[p.plan_codigo] || {};
         const u = usoMes[p.id] || { unidades: 0, pedidos: 0 };
+        const prog = p.modalidad === "programado";
         const est = estadoDe(p);
         const ab = abierto === p.id;
         return (
@@ -374,15 +375,19 @@ export default function Planes({ rol }) {
             <button className="aq-planes-it-head" onClick={() => setAbierto(ab ? null : p.id)}>
               <div>
                 <strong>{(p.clientes?.nombre || "Cliente").split("/")[0].trim()}</strong>
-                <span>{cat.nombre || p.plan_codigo}{p.clientes?.rut ? ` · RUT ${p.clientes.rut}` : ""}</span>
+                <span>{prog ? `Programado · ${p.recargas_entrega} recargas × ${p.entregas_mes} entrega(s)/mes · ${p.meses} meses · ${CLP(p.precio_unitario)} c/u` : (cat.nombre || p.plan_codigo)}{p.clientes?.rut ? ` · RUT ${p.clientes.rut}` : ""}</span>
               </div>
               <div className="aq-planes-it-nums">
-                <span><b>{p.unidades_consumidas || 0}/{p.unidades_compradas}</b> consumidas</span>
-                <span><b>{u.unidades}/{cat.max_unidades_mes ?? 4}</b> en {nomMes}</span>
-                <span className={"aq-planes-est " + est}>{est}</span>
+                {!prog && <span><b>{p.unidades_consumidas || 0}/{p.unidades_compradas}</b> consumidas</span>}
+                {!prog && <span><b>{u.unidades}/{cat.max_unidades_mes ?? 4}</b> en {nomMes}</span>}
+                {prog && p.fecha_inicio && <span>{fechaTxt(p.fecha_inicio)} → {fechaTxt(p.fecha_termino)}</span>}
+                <span className={"aq-planes-est " + est}>{est === "pendiente_pago" ? "pendiente de pago" : est}</span>
+                {!prog && (
                 <span className={"aq-planes-fac " + (p.condiciones_enviadas_en ? "ok" : "pend")}>
                   {p.condiciones_enviadas_en ? "Contrato enviado" : "Contrato sin enviar"}
                 </span>
+                )}
+                {prog && <span className={"aq-planes-fac " + (p.cobro_cobrado ? "ok" : "pend")}>{p.cobro_cobrado ? "Pagado" : "Sin pago"}</span>}
                 <span className={"aq-planes-fac " + (p.factura_url ? (p.factura_enviada_en ? "ok" : "warn") : "pend")}>
                   {p.factura_url ? (p.factura_enviada_en ? `Factura ${p.nro_factura} enviada` : `Factura ${p.nro_factura} sin enviar`) : "Factura pendiente"}
                 </span>
@@ -390,21 +395,73 @@ export default function Planes({ rol }) {
             </button>
             {ab && (
               <div className="aq-planes-it-body">
+                {prog ? (
+                  <p className="aq-mini" style={{ margin: "0 0 8px", color: "#5b7490" }}>
+                    Total {CLP(p.factura_monto)} · {p.unidades_compradas} recargas. Se activa solo cuando la factura queda Pagada en Cobranzas: ahí se arma el calendario, se crean las entregas en la app y en DispatchTrack, y el cliente recibe sus fechas.
+                    {p.observacion ? ` · ${p.observacion}` : ""}
+                  </p>
+                ) : (
+                <>
                 <p className="aq-mini" style={{ margin: "0 0 8px", color: "#5b7490" }}>
                   Desde {fechaTxt(p.fecha_factura)} hasta {fechaTxt(p.fecha_vencimiento)} · {u.pedidos} de {cat.max_pedidos_mes ?? 2} pedidos en {nomMes}
                   {p.observacion ? ` · ${p.observacion}` : ""}
                 </p>
                 <PlanContrato plan={p} rol={rol} clienteEmail={p.clientes?.email}
                   onActualizado={(patch) => setPlanes((xs) => xs.map((x) => (x.id === p.id ? { ...x, ...patch } : x)))} />
+                </>
+                )}
                 <PlanFactura plan={p} cat={cat} rol={rol} clienteEmail={p.clientes?.email}
                   onActualizado={(patch) => setPlanes((xs) => xs.map((x) => (x.id === p.id ? { ...x, ...patch } : x)))} />
-                <PedidosDelPlan planId={p.id} />
+                {prog ? <CalendarioPlan plan={p} /> : <PedidosDelPlan planId={p.id} />}
               </div>
             )}
           </div>
         );
       })}
     </section>
+  );
+}
+
+function CalendarioPlan({ plan }) {
+  const [ents, setEnts] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [trab, setTrab] = useState(false);
+  useEffect(() => {
+    supabase.from("plan_entregas").select("id, n, fecha, cantidad, estado, pedidos(numero_guia, dt_dispatch_id)")
+      .eq("plan_id", plan.id).order("n").then(({ data }) => setEnts(data || []));
+  }, [plan.id, plan.calendario_generado_en]);
+  async function vistaPrevia() {
+    setTrab(true); setMsg(null);
+    try {
+      const { data, error } = await supabase.functions.invoke("plan-programado", { body: { accion: "activar", plan_id: plan.id, prueba: true } });
+      if (error || !data?.ok) {
+        let det = data?.error;
+        if (!det && error?.context) { try { det = (await error.context.json())?.error; } catch { /* noop */ } }
+        throw new Error(det || error?.message || "error");
+      }
+      setMsg({ ok: true, t: `Vista previa enviada a tu correo: ${data.fechas.length} entregas, del ${fechaTxt(data.fechas[0].fecha)} al ${fechaTxt(data.fechas[data.fechas.length - 1].fecha)} (si se pagara hoy).` });
+    } catch (e) { setMsg({ ok: false, t: "No se pudo generar la vista previa: " + (e?.message || e) }); }
+    finally { setTrab(false); }
+  }
+  if (!ents) return null;
+  const est = { programada: "Programada", enviada_dt: "En DispatchTrack", error_dt: "⚠ Falta en DispatchTrack", entregada: "Entregada", reprogramada: "Reprogramada", anulada: "Anulada" };
+  return (
+    <div className="aq-plan-peds">
+      <strong>Calendario de entregas</strong>
+      {!ents.length ? (
+        <>
+          <p className="aq-muted" style={{ margin: "6px 0" }}>Aún no hay calendario: se arma al confirmar el pago de la factura del plan.</p>
+          <button type="button" className="aq-btn-sec" disabled={trab} onClick={vistaPrevia}>{trab ? "Generando…" : "Vista previa del calendario (a mi correo)"}</button>
+        </>
+      ) : ents.map((x) => (
+        <div key={x.id} className="aq-plan-ped">
+          <span>{x.n}. {new Date(x.fecha + "T12:00:00").toLocaleDateString("es-CL", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</span>
+          <span>{x.pedidos?.numero_guia || "—"}</span>
+          <span>{x.cantidad} recarga(s) · {est[x.estado] || x.estado}</span>
+        </div>
+      ))}
+      {msg && <div className={"aq-result " + (msg.ok ? "ok" : "bad")}>{msg.t}</div>}
+    </div>
   );
 }
 
@@ -436,6 +493,29 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
   const [fecha, setFecha] = useState(hoyCL());
   const [obs, setObs] = useState("");
   const [enviarContrato, setEnviarContrato] = useState(true);
+  // Plan programado (a medida): fechas rígidas según la ruta de la comuna; se activa con el pago.
+  const [modalidad, setModalidad] = useState("a_pedido");
+  const [entMes, setEntMes] = useState(4);
+  const [recEnt, setRecEnt] = useState(4);
+  const [meses, setMeses] = useState(6);
+  const [precio, setPrecio] = useState(2400);
+  const [doms, setDoms] = useState([]);
+  const [domId, setDomId] = useState("");
+  const [ruta, setRuta] = useState(null);
+  useEffect(() => {
+    setDoms([]); setDomId(""); setRuta(null);
+    if (!cliente) return;
+    supabase.from("domicilios").select("id, direccion, comuna, es_principal").eq("cliente_id", cliente.id).eq("activo", true)
+      .order("es_principal", { ascending: false }).then(({ data }) => { setDoms(data || []); if (data?.[0]) setDomId(data[0].id); });
+  }, [cliente]);
+  useEffect(() => {
+    const d = doms.find((x) => x.id === domId);
+    if (!d) { setRuta(null); return; }
+    supabase.from("rutas_reparto").select("comuna, dia_semana, modo").eq("comuna", d.comuna || "").maybeSingle().then(({ data }) => setRuta(data || { comuna: d.comuna, modo: null }));
+  }, [domId, doms]);
+  const totalProg = (Number(entMes) || 0) * (Number(recEnt) || 0) * (Number(meses) || 0) * (Number(precio) || 0);
+  const unidadesProg = (Number(entMes) || 0) * (Number(recEnt) || 0) * (Number(meses) || 0);
+  const DIAS = ["", "lunes", "martes", "miércoles", "jueves", "viernes"];
   const [guardando, setGuardando] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -465,6 +545,24 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
     const rut = rutNorm(cliente.rut);
     const choque = planes.find((p) => ["activo"].includes(p.estado) && (p.cliente_id === cliente.id || (rut && rutNorm(p.clientes?.rut) === rut)));
     if (choque) { setMsg(`Este RUT ya tiene un plan activo (${choque.plan_codigo}, ${(choque.clientes?.nombre || "").split("/")[0].trim()}). Un plan activo por RUT.`); return; }
+    if (modalidad === "programado") {
+      if (!domId) { setMsg("El cliente no tiene domicilio activo."); return; }
+      if (!ruta?.dia_semana || ruta.modo !== "calendario") { setMsg(`La comuna ${ruta?.comuna || "(sin comuna)"} no tiene día de ruta en el calendario: corrige la comuna del domicilio o asígnale un día.`); return; }
+      if (!(unidadesProg > 0) || !(Number(precio) > 0)) { setMsg("Revisa recargas, entregas, meses y precio."); return; }
+      setGuardando(true);
+      try {
+        const { data, error } = await supabase.from("planes_contratados").insert({
+          cliente_id: cliente.id, plan_codigo: "PROG", tipo: "prepago", estado: "pendiente_pago", modalidad: "programado",
+          entregas_mes: Number(entMes), recargas_entrega: Number(recEnt), meses: Number(meses), precio_unitario: Number(precio),
+          domicilio_id: domId, unidades_compradas: unidadesProg, unidades_consumidas: 0, factura_monto: totalProg,
+          observacion: obs.trim() || null,
+        }).select("id").single();
+        if (error) throw error;
+        onCreado(data.id, "Plan programado creado (pendiente de pago). Carga la factura en el plan para enviarla; con el pago confirmado en Cobranzas se arma el calendario y el cliente recibe sus fechas.");
+      } catch (e) { setMsg("No se pudo crear el plan: " + (e?.message || e)); }
+      finally { setGuardando(false); }
+      return;
+    }
     setGuardando(true);
     try {
       const { data, error } = await supabase.from("planes_contratados").insert({
@@ -512,6 +610,44 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
         </>
       )}
 
+      <label style={{ marginTop: 10 }}>Tipo de plan</label>
+      <div className="aq-planes-opc">
+        <button className={modalidad === "a_pedido" ? "on" : ""} onClick={() => setModalidad("a_pedido")}>
+          <strong>Prepago a pedido</strong><span>El cliente pide cuando quiere y se descuenta</span>
+        </button>
+        <button className={modalidad === "programado" ? "on" : ""} onClick={() => setModalidad("programado")}>
+          <strong>Programado a medida</strong><span>Fechas fijas según la ruta de su comuna</span>
+        </button>
+      </div>
+
+      {modalidad === "programado" ? (
+        <>
+          <div className="aq-planes-grid" style={{ marginTop: 10 }}>
+            <label>Domicilio de entrega
+              <select value={domId} onChange={(e) => setDomId(e.target.value)}>
+                {doms.map((d) => <option key={d.id} value={d.id}>{d.direccion}{d.comuna ? ` · ${d.comuna}` : ""}</option>)}
+              </select>
+            </label>
+            <div className="aq-planes-resumen">
+              <span>Ruta <b>{ruta ? (ruta.dia_semana ? `${DIAS[ruta.dia_semana]} (${ruta.comuna})` : `sin día · ${ruta.comuna || "sin comuna"}`) : "—"}</b></span>
+            </div>
+          </div>
+          <div className="aq-planes-grid">
+            <label>Entregas al mes
+              <select value={entMes} onChange={(e) => setEntMes(Number(e.target.value))}>
+                <option value={1}>1 (cada 4 semanas)</option><option value={2}>2 (cada 2 semanas)</option><option value={4}>4 (semanal)</option>
+              </select>
+            </label>
+            <label>Recargas por entrega<input type="number" min="1" value={recEnt} onChange={(e) => setRecEnt(e.target.value)} /></label>
+            <label>Meses<input type="number" min="1" max="12" value={meses} onChange={(e) => setMeses(e.target.value)} /></label>
+            <label>Precio por recarga<input type="number" min="1" step="50" value={precio} onChange={(e) => setPrecio(e.target.value)} /></label>
+          </div>
+          <div className="aq-planes-resumen" style={{ margin: "6px 0 10px" }}>
+            <span>{unidadesProg} recargas en {(Number(entMes) || 0) * (Number(meses) || 0)} entregas · Total del plan <b>{CLP(totalProg)}</b></span>
+          </div>
+        </>
+      ) : (
+      <>
       <label style={{ marginTop: 10 }}>Plan</label>
       <div className="aq-planes-opc">
         {catalogo.map((c) => (
@@ -529,11 +665,15 @@ function ContratarPlan({ catalogo, planes, onCancelar, onCreado }) {
           <span>Vence <b>{fechaTxt(vence)}</b></span>
         </div>
       </div>
+      </>
+      )}
       <label>Observación (opcional)<input value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Ej: se convalida el pedido AQ-01597" /></label>
+      {modalidad === "a_pedido" && (
       <label className="aq-check" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <input type="checkbox" checked={enviarContrato} onChange={(e) => setEnviarContrato(e.target.checked)} />
         Enviar al cliente el contrato con las condiciones del plan{cliente ? (emailOkCli ? ` (${cliente.email.trim()})` : " (sin correo registrado)") : ""}
       </label>
+      )}
       <p className="aq-mini" style={{ color: "#5b7490" }}>Después de contratarlo, carga la factura (N° y PDF) en el mismo plan para enviarla al cliente.</p>
       {msg && <div className="aq-result bad">{msg}</div>}
       <div className="aq-plan-fact-acts">

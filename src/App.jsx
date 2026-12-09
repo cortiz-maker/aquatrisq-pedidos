@@ -1155,6 +1155,7 @@ export default function App() {
   // Piloto de calendario de reparto (dic-2026): fecha sugerida según la comuna del domicilio.
   const [fechaSug, setFechaSug] = useState(null);
   const [fechaManual, setFechaManual] = useState(false);
+  const [planProg, setPlanProg] = useState(null);
   // Fecha de entrega: hoy (usada por el perfil distribuidor)
   function fechaHoy(hora) {
     const d = new Date();
@@ -5317,7 +5318,9 @@ export default function App() {
 
     // Plan prepago vigente (activo o ya consumido) + sus condiciones del catálogo
     // y los pedidos que ya descontaron del plan (para el cupo del mes).
-    const planCli = (plan.data || [])[0] || null;
+    // Los planes programados no se descuentan a pedido: sus entregas ya están creadas con fecha fija.
+    const planCli = (plan.data || []).find((x) => x.modalidad !== "programado") || null;
+    setPlanProg((plan.data || []).find((x) => x.modalidad === "programado") || null);
     if (planCli) {
       const [cat, pp] = await Promise.all([
         supabase.from("planes_catalogo").select("*").eq("codigo", planCli.plan_codigo).maybeSingle(),
@@ -10220,10 +10223,10 @@ export default function App() {
                     <strong>{avisoBidones ? `${avisoBidones.cantidad} bidón(es)` : "Ninguno"}</strong>
                     <em>{avisoBidones ? `${avisoBidones.detalle.length} entrega(s) · hasta ${avisoBidones.detalle[0]?.dias ?? 0} día(s)` : "No tiene envases pendientes"}</em>
                   </div>
-                  <div className={"aq-resumen-tile " + (planPrepago ? "info" : "")}>
+                  <div className={"aq-resumen-tile " + (planPrepago || planProg ? "info" : "")}>
                     <span className="aq-resumen-lbl">Plan</span>
-                    <strong>{planPrepago ? (planPrepago.cat?.nombre || planPrepago.plan_codigo) : "Sin plan"}</strong>
-                    <em>{planPrepago
+                    <strong>{planPrepago ? (planPrepago.cat?.nombre || planPrepago.plan_codigo) : planProg ? "Plan programado" : "Sin plan"}</strong>
+                    <em>{!planPrepago && planProg ? `${planProg.recargas_entrega} recargas × ${planProg.entregas_mes}/mes · entregas ya agendadas hasta ${fechaCLTexto(planProg.fecha_termino)} · este pedido va aparte, a precio normal` : planPrepago
                       ? `Consumido ${Number(planPrepago.unidades_consumidas) || 0} de ${Number(planPrepago.unidades_compradas) || 0}${planPrepago.fecha_vencimiento ? " · vence " + fechaCLTexto(planPrepago.fecha_vencimiento) : ""} · se descuenta del plan`
                       : "Pedido normal"}</em>
                   </div>
