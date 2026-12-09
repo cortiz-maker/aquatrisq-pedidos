@@ -4468,9 +4468,33 @@ export default function App() {
       const mapEnt = {};
       pagoNo.forEach((e) => { if (e.guide) mapEnt[e.guide] = e; });
       // Los pedidos con plan prepago no se cobran aparte (los cubre la factura del plan).
+      // Facturas de planes prepago: se cobran como un ítem propio (Pagado / No pagado),
+      // guardado en planes_contratados.
+      const { data: planesFac, error: ePl } = await supabase
+        .from("planes_contratados")
+        .select("id, cliente_id, plan_codigo, nro_factura, fecha_factura, factura_monto, factura_url, created_at, estado, cobro_cobrado, cobro_fecha_pago, cobro_medio_pago, cobro_cuenta_id, cobro_respaldo_path, cobro_at, cobro_por")
+        .eq("tipo", "prepago")
+        .not("nro_factura", "is", null)
+        .gt("factura_monto", 0);
+      if (ePl) throw ePl;
+      const itemsPlan = (planesFac || [])
+        .filter((pl) => pl.estado !== "anulado")
+        .map((pl) => ({
+          pedido: {
+            id: pl.id, es_plan: true, cliente_id: pl.cliente_id,
+            numero_guia: `Factura N° ${pl.nro_factura} · Plan ${pl.plan_codigo || "prepago"}`,
+            monto_total: Number(pl.factura_monto) || 0,
+            tipo_documento: "factura", numero_documento_emitido: pl.nro_factura, factura_url: pl.factura_url,
+            cobro_cobrado: !!pl.cobro_cobrado, cobro_abonado: 0, cobro_incobrable: false, cobro_pago_grupo_id: null,
+            cobro_fecha_pago: pl.cobro_fecha_pago, cobro_medio_pago: pl.cobro_medio_pago, cobro_cuenta_id: pl.cobro_cuenta_id,
+            cobro_respaldo_path: pl.cobro_respaldo_path, cobro_at: pl.cobro_at, cobro_por: pl.cobro_por,
+          },
+          entrega: { gestionado_en: pl.fecha_factura ? pl.fecha_factura + "T12:00:00-03:00" : pl.created_at },
+        }));
       const lista = peds
         .filter((p) => !p.consume_plan)
         .map((p) => ({ pedido: p, entrega: mapEnt[p.numero_guia] || null }))
+        .concat(itemsPlan)
         .sort((a, b) => new Date(b.entrega?.gestionado_en || 0) - new Date(a.entrega?.gestionado_en || 0));
       setCobranzas(lista);
     } catch (e) {
@@ -4485,6 +4509,21 @@ export default function App() {
     setCobranzas((prev) => (prev ? prev.map((x) => (x.pedido.id === id ? { ...x, pedido: { ...x.pedido, ...patch } } : x)) : prev));
     setPedidosMes((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
     setPedidoModal((prev) => (prev && prev.pedido.id === id ? { ...prev, pedido: { ...prev.pedido, ...patch } } : prev));
+  }
+
+  // Ítems de cobro: pedidos normales o facturas de plan prepago (planes_contratados).
+  const tablaCobro = (p) => (p?.es_plan ? "planes_contratados" : "pedidos");
+  const colMovCobro = (p) => (p?.es_plan ? "plan_contratado_id" : "pedido_id");
+  const refCobro = (p) => (p?.es_plan ? `plan-F${p.numero_documento_emitido || p.id}` : (p.numero_guia || p.id));
+  async function verFacturaPlanCobro(p) {
+    try {
+      if (!p.factura_url) throw new Error("La factura del plan no tiene PDF cargado.");
+      const { data, error } = await supabase.storage.from("documentos-facturas").createSignedUrl(p.factura_url, 60);
+      if (error) throw error;
+      window.open(data.signedUrl, "_blank");
+    } catch (e) {
+      alert("No se pudo abrir la factura: " + mensajeError(e, "error desconocido"));
+    }
   }
 
   // Marca/desmarca Cobrado o Recuperado (estados independientes).
@@ -4520,10 +4559,10 @@ export default function App() {
         patch.cobro_respaldo_path = null; patch.cobro_fecha_pago = null;
         patch.cobro_medio_pago = null; patch.cobro_cuenta_id = null;
         const grupo = pedido.cobro_pago_grupo_id || null;
-        patch.cobro_pago_grupo_id = null;
+        if (!pedido.es_plan) patch.cobro_pago_grupo_id = null;
         const qAn = supabase.from("cobros_movimientos")
           .update({ anulado: true, anulado_por: perfilNombre || null, anulado_en: new Date().toISOString(), motivo_anulacion: motivoAnulacion });
-        const { error: eAn } = grupo ? await qAn.eq("pago_grupo_id", grupo).eq("anulado", false) : await qAn.eq("pedido_id", pedido.id).eq("anulado", false);
+        const { error: eAn } = grupo ? await qAn.eq("pago_grupo_id", grupo).eq("anulado", false) : await qAn.eq(colMovCobro(pedido), pedido.id).eq("anulado", false);
         if (eAn) throw eAn;
         if (grupo) {
           const { data: afect, error: eG } = await supabase.from("pedidos").update(patch).eq("cobro_pago_grupo_id", grupo).select("id");
@@ -4533,7 +4572,7 @@ export default function App() {
           return;
         }
       }
-      const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+      const { error } = await supabase.from(tablaCobro(pedido)).update(patch).eq("id", pedido.id);
       if (error) throw error;
       actualizarCobranzaLocal(pedido.id, patch);
       setOkCob(`${pedido.numero_guia || ""}: ${campo === "cobro_cobrado" ? (nuevo ? "marcado Pagado" : "marcado No pagado") : (nuevo ? "Recuperado marcado" : "Recuperado desmarcado")}.`);
@@ -4565,7 +4604,7 @@ export default function App() {
       let path = null;
       if (archivo) {
         const ext = (archivo.name.split(".").pop() || "jpg").toLowerCase();
-        path = `${pedido.numero_guia || pedido.id}-${Date.now()}.${ext}`;
+        path = `${refCobro(pedido)}-${Date.now()}.${ext}`;
         const up = await supabase.storage
           .from("respaldos-cobro")
           .upload(path, archivo, { upsert: false, contentType: archivo.type || "application/octet-stream" });
@@ -4573,8 +4612,9 @@ export default function App() {
       }
       // Movimiento de cobro (registro contable). Va primero: si falla, no se marca.
       const { data: mov, error: eMov } = await supabase.from("cobros_movimientos").insert({
-        pedido_id: pedido.id,
-        numero_guia: pedido.numero_guia || null,
+        pedido_id: pedido.es_plan ? null : pedido.id,
+        plan_contratado_id: pedido.es_plan ? pedido.id : null,
+        numero_guia: pedido.es_plan ? null : (pedido.numero_guia || null),
         cliente_id: pedido.cliente_id || null,
         monto: Number(pedido.monto_total) || 0,
         fecha_pago: fechaReal,
@@ -4595,7 +4635,7 @@ export default function App() {
         cobro_por: perfilNombre || null,
         ...(path ? { cobro_respaldo_path: path } : {}),
       };
-      const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+      const { error } = await supabase.from(tablaCobro(pedido)).update(patch).eq("id", pedido.id);
       if (error) {
         await supabase.from("cobros_movimientos")
           .update({ anulado: true, anulado_en: new Date().toISOString(), motivo_anulacion: "Error al marcar el pedido como pagado" })
@@ -4620,7 +4660,7 @@ export default function App() {
   // por el mismo pago_grupo_id y con el total del pago.
   function abrirPagoGrupal(g) {
     const sel = {};
-    g.orders.forEach(({ pedido: p }) => { if (!p.cobro_cobrado && !p.cobro_incobrable) sel[p.id] = true; });
+    g.orders.forEach(({ pedido: p }) => { if (!p.es_plan && !p.cobro_cobrado && !p.cobro_incobrable) sel[p.id] = true; });
     const docs = [...new Set(g.orders.map(({ pedido: p }) => p.numero_documento_emitido).filter(Boolean))];
     setPagoGrupal({
       clienteId: g.clienteId, sel, fecha: hoyCL(), medio: "transferencia",
@@ -4633,7 +4673,7 @@ export default function App() {
   async function confirmarPagoGrupal(g) {
     const pg = pagoGrupal;
     if (!pg) return;
-    const peds = g.orders.map((o) => o.pedido).filter((p) => pg.sel[p.id] && !p.cobro_cobrado && !p.cobro_incobrable);
+    const peds = g.orders.map((o) => o.pedido).filter((p) => !p.es_plan && pg.sel[p.id] && !p.cobro_cobrado && !p.cobro_incobrable);
     if (peds.length < 2) { setErrorCob("Selecciona al menos 2 pedidos para el pago consolidado (para uno solo usa Marcar pagado)."); return; }
     if (!pg.medio) { setErrorCob("Indica el medio de pago."); return; }
     if (!pg.cuenta) { setErrorCob("Indica la cuenta donde entró el dinero."); return; }
@@ -4720,9 +4760,9 @@ export default function App() {
         await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq("pago_grupo_id", grupo).eq("anulado", false);
         (afect || []).forEach((x) => actualizarCobranzaLocal(x.id, patch));
       } else {
-        const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+        const { error } = await supabase.from(tablaCobro(pedido)).update(patch).eq("id", pedido.id);
         if (error) throw error;
-        await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq("pedido_id", pedido.id).eq("anulado", false);
+        await supabase.from("cobros_movimientos").update({ fecha_pago: fecha }).eq(colMovCobro(pedido), pedido.id).eq("anulado", false);
         actualizarCobranzaLocal(pedido.id, patch);
       }
       setFechaPagoEdit((prev) => { const n = { ...prev }; delete n[pedido.id]; return n; });
@@ -4740,7 +4780,7 @@ export default function App() {
     setErrorCob(""); setOkCob("");
     try {
       const ext = (archivo.name.split(".").pop() || "jpg").toLowerCase();
-      const path = `${pedido.numero_guia || pedido.id}-${Date.now()}.${ext}`;
+      const path = `${refCobro(pedido)}-${Date.now()}.${ext}`;
       const up = await supabase.storage.from("respaldos-cobro")
         .upload(path, archivo, { upsert: false, contentType: archivo.type || "application/octet-stream" });
       if (up.error) throw up.error;
@@ -4752,9 +4792,9 @@ export default function App() {
         await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq("pago_grupo_id", grupo).eq("anulado", false);
         (afect || []).forEach((x) => actualizarCobranzaLocal(x.id, patch));
       } else {
-        const { error } = await supabase.from("pedidos").update(patch).eq("id", pedido.id);
+        const { error } = await supabase.from(tablaCobro(pedido)).update(patch).eq("id", pedido.id);
         if (error) throw error;
-        await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq("pedido_id", pedido.id).eq("anulado", false);
+        await supabase.from("cobros_movimientos").update({ respaldo_path: path }).eq(colMovCobro(pedido), pedido.id).eq("anulado", false);
         actualizarCobranzaLocal(pedido.id, patch);
       }
       setAdjuntoPedido(null); setAdjuntoArchivo(null);
@@ -4842,7 +4882,7 @@ export default function App() {
   async function declararIncobrable(clienteId, orders, motivoTxt) {
     const cli = clientePorId[clienteId];
     if (!cli) { setErrorCob("No se encontró el cliente."); return; }
-    const pend = orders.filter((o) => !o.pedido.cobro_cobrado && !o.pedido.cobro_incobrable);
+    const pend = orders.filter((o) => !o.pedido.es_plan && !o.pedido.cobro_cobrado && !o.pedido.cobro_incobrable);
     setGuardandoCob("incob-" + clienteId);
     setErrorCob(""); setOkCob("");
     try {
@@ -9820,7 +9860,7 @@ export default function App() {
                         </div>
                       )}
                       {abierto && filtroCob !== "listanegra" && !enLN && (() => {
-                        const impagos = g.orders.filter(({ pedido: p }) => !p.cobro_cobrado && !p.cobro_incobrable);
+                        const impagos = g.orders.filter(({ pedido: p }) => !p.es_plan && !p.cobro_cobrado && !p.cobro_incobrable);
                         if (impagos.length < 2) return null;
                         const pg = pagoGrupal && pagoGrupal.clienteId === g.clienteId ? pagoGrupal : null;
                         const procG = guardandoCob === "grupo-" + g.clienteId;
@@ -9918,6 +9958,7 @@ export default function App() {
                                     ? <span className="aq-badge bad">Incobrable{p.incobrable_at ? " · " + new Date(p.incobrable_at).toLocaleDateString("es-CL") : ""}</span>
                                     : <span className={"aq-badge " + (p.cobro_cobrado ? "ok" : "warn")}>{p.cobro_cobrado ? "Pagado" : "No pagado"}</span>}
                                   {p.cobro_cobrado && !p.cobro_incobrable && !p.cobro_respaldo_path && <span className="aq-badge warn">Sin comprobante</span>}
+                                  {p.es_plan && <span className="aq-badge" title="Factura del plan prepago; los pedidos del plan no se cobran aparte">Plan prepago</span>}
                                   {p.cobro_cobrado && p.cobro_pago_grupo_id && <span className="aq-badge" title="Pagado junto con otros pedidos en una sola transferencia">Pago consolidado</span>}
                                   {abonadoP > 0 && !p.cobro_cobrado && <span className="aq-badge">Abonado {CLP(abonadoP)} · Saldo {CLP(saldoP)}</span>}
                                 </div>
@@ -9993,7 +10034,9 @@ export default function App() {
                                     )
                                   )}
                                   {/* Nov-2026: se simplificó a Pagado / No pagado (sin abonos, recuperado ni intentos). */}
-                                  <button className="aq-link" onClick={() => abrirPedidoModal(p)}>Ver detalle</button>
+                                  {p.es_plan
+                                    ? <button className="aq-link" onClick={() => verFacturaPlanCobro(p)}>Ver factura</button>
+                                    : <button className="aq-link" onClick={() => abrirPedidoModal(p)}>Ver detalle</button>}
                                 </div>
                                 )}
                               </div>
