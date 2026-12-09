@@ -8,6 +8,7 @@
 //  (compatibilidad: recargas_mes en vez de entregas_mes + recargas_entrega = 1 entrega al mes)
 // Dic 2026: las fechas las fija Aquatrisq según el día de ruta del sector del cliente (no las elige el cliente);
 // el plan se activa con el pago y ahí el cliente recibe el calendario completo.
+// Vigencia: la propuesta vale hasta fin del mes en curso (o valida_hasta); después se reevalúa con las condiciones vigentes.
 //  - prueba (por defecto true): va a correo_prueba + cc_prueba con PRUEBA en el asunto.
 //  - prueba: false → al correo del cliente, con copia a cc de la configuración.
 
@@ -56,7 +57,7 @@ async function consumo(clienteId: string) {
   return { pedidos: conR.length, cadaDias: Math.round(dias / (conR.length - 1)), porMes: Math.round((unid / dias) * 30 * 10) / 10 };
 }
 
-function buildHtml(o: { saludo: string; recMes: number; entMes: number; recEnt: number; dia: string | null; meses: number; precio: number; total: number; porMes: number | null; cadaDias: number | null }, prueba: string[] | null) {
+function buildHtml(o: { saludo: string; recMes: number; entMes: number; recEnt: number; dia: string | null; validaHasta: string; meses: number; precio: number; total: number; porMes: number | null; cadaDias: number | null }, prueba: string[] | null) {
   const ahorro = (PRECIO_LISTA - o.precio) * o.recMes * o.meses;
   const fila = (l: string, v: string) => `<tr><td style="padding:8px 0;border-bottom:1px solid #E2E8F0;color:#64748B;font-size:13px;font-family:Arial,sans-serif;">${l}</td><td align="right" style="padding:8px 0;border-bottom:1px solid #E2E8F0;color:#0D1F3C;font-size:14px;font-weight:700;font-family:Arial,sans-serif;">${v}</td></tr>`;
   const banner = prueba ? `<tr><td bgcolor="#F3E8FF" style="background:#F3E8FF;border:2px dashed #7C3AED;border-radius:12px;padding:12px 16px;font-size:12px;color:#5B21B6;font-family:Arial,sans-serif;text-align:center;"><b>CORREO DE PRUEBA</b> &middot; No fue enviado al cliente.${prueba.length ? ` Ir&iacute;a a <b>${prueba.map(esc).join(", ")}</b>.` : " El cliente no tiene correo v&aacute;lido."}</td></tr><tr><td style="height:14px;font-size:0;">&nbsp;</td></tr>` : "";
@@ -83,6 +84,7 @@ function buildHtml(o: { saludo: string; recMes: number; entMes: number; recEnt: 
       ${fila("Valor por recarga", `${clp(o.precio)} <span style="color:#94A3B8;font-weight:400;text-decoration:line-through;">${clp(PRECIO_LISTA)}</span>`)}
       <tr><td style="padding:10px 0 0;color:${NAVY};font-size:13px;font-weight:800;font-family:Arial,sans-serif;">Total del plan (un solo pago)</td><td align="right" style="padding:10px 0 0;color:${NAVY};font-size:18px;font-weight:900;font-family:Arial,sans-serif;">${clp(o.total)}</td></tr>
     </table>
+    <div style="margin-top:12px;background:#FEF3C7;color:#92400E;border-radius:10px;padding:9px 12px;font-size:12px;font-weight:700;font-family:Arial,sans-serif;">Propuesta v&aacute;lida para contratar hasta el ${o.validaHasta}. Despu&eacute;s se eval&uacute;a nuevamente seg&uacute;n las condiciones vigentes.</div>
     ${ahorro > 0 ? `<div style="margin-top:12px;background:#DCFCE7;color:#166534;border-radius:10px;padding:9px 12px;font-size:12px;font-weight:700;font-family:Arial,sans-serif;">Ahorras ${clp(ahorro)} en el per&iacute;odo, IVA incluido.</div>` : ""}
     <p style="color:#3F4E63;font-size:13px;line-height:1.6;margin:14px 0 0;font-family:Arial,sans-serif;">Te olvidas de hacer pedidos: el agua llega siempre en tu d&iacute;a de ruta, con fechas fijas que te enviamos desde el inicio. Si alg&uacute;n mes necesitas m&aacute;s, se suma a precio normal.</p>
   </td></tr>
@@ -113,6 +115,10 @@ Deno.serve(async (req) => {
     const [ruta] = dom?.comuna ? ((await sb(`rutas_reparto?comuna=eq.${encodeURIComponent(dom.comuna)}&modo=eq.calendario&select=dia_semana`)) || []) : [];
     const dia = ruta?.dia_semana ? ["", "lunes", "martes", "mi&eacute;rcoles", "jueves", "viernes"][ruta.dia_semana] : null;
     const total = recMes * meses * precio;
+    const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
+    const finMes = new Date(Date.UTC(+hoy.slice(0, 4), +hoy.slice(5, 7), 0)).toISOString().slice(0, 10);
+    const vh = String(b.valida_hasta || finMes).slice(0, 10);
+    const validaHasta = new Date(vh + "T12:00:00Z").toLocaleDateString("es-CL", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
     const correo = String(c.email || "").trim();
     const destinos = emailOk(correo) ? [correo] : [];
     if (!prueba && !destinos.length) return Response.json({ ok: false, error: "el cliente no tiene correo válido" }, { status: 400 });
@@ -120,7 +126,7 @@ Deno.serve(async (req) => {
     const cc = prueba ? (cfg.cc_prueba || []).filter(emailOk) : (cfg.cc || []).filter(emailOk);
     let asunto = `Aquatrisq · Un plan a tu medida: ${recMes} recargas al mes con entregas en fecha fija`;
     if (prueba) asunto = `🧪 [PRUEBA · NO ENVIADO AL CLIENTE] ${asunto}${destinos.length ? ` · iría a ${destinos.join(", ")}` : ""}`;
-    const html = buildHtml({ saludo: b.contacto || saludoDe(c), recMes, entMes, recEnt, dia, meses, precio, total, porMes: cons?.porMes ?? null, cadaDias: cons?.cadaDias ?? null }, prueba ? destinos : null);
+    const html = buildHtml({ saludo: b.contacto || saludoDe(c), recMes, entMes, recEnt, dia, validaHasta, meses, precio, total, porMes: cons?.porMes ?? null, cadaDias: cons?.cadaDias ?? null }, prueba ? destinos : null);
     const res = await fetch(cfg.relay_url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-relay-token": cfg.relay_token },
@@ -128,7 +134,7 @@ Deno.serve(async (req) => {
     });
     const out = await res.json().catch(() => ({}));
     const ok = res.ok && out.ok;
-    await sb("ofertas_plan", { method: "POST", body: JSON.stringify({ cliente_id: c.id, recargas_mes: recMes, meses, precio_unitario: precio, total, consumo_mes: cons?.porMes ?? null, modo: prueba ? "prueba" : "activo", estado: ok ? (prueba ? "prueba" : "enviada") : "error", para, cc, error: ok ? null : String(out.error || res.status) }) });
+    await sb("ofertas_plan", { method: "POST", body: JSON.stringify({ cliente_id: c.id, recargas_mes: recMes, meses, precio_unitario: precio, total, consumo_mes: cons?.porMes ?? null, valida_hasta: vh, entregas_mes: entMes, recargas_entrega: recEnt, modo: prueba ? "prueba" : "activo", estado: ok ? (prueba ? "prueba" : "enviada") : "error", para, cc, error: ok ? null : String(out.error || res.status) }) });
     if (!ok) throw new Error(`relay: ${out.error || res.status}`);
     return Response.json({ ok: true, prueba, para, cc, reply_to: cfg.reply_to, total, consumo: cons });
   } catch (e) {
