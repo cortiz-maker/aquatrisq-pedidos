@@ -37,6 +37,13 @@
 // muestra en el aviso y en el asunto; si trae oc_adjunto_url (PDF en el mismo bucket)
 // se adjunta junto a la factura; y correos_factura_extra (ej. recepción de facturas
 // del cliente) se suma a los destinatarios del cliente.
+//
+// VENCIMIENTO (dic 2026): las facturas llevan fecha de vencimiento = 2 días hábiles
+// desde la emisión (pedidos.factura_vencimiento, lo calcula la base). Se muestra en el
+// aviso. Si vence sin pago, la función aviso-cobro envía el aviso de factura vencida
+// y, desde el día 31, el aviso de mora con intereses (Ley 19.983 art. 2° bis y 2° ter).
+// Llamada { pedido_id, vista_previa: true }: envía una prueba SIN registrar nada en
+// avisos_factura (no altera el estado de envío de la factura real).
 
 import { extractText, getDocumentProxy } from "npm:unpdf@1.9.1";
 
@@ -64,6 +71,11 @@ function esc(v: unknown): string {
   return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 const clp = (n: unknown) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CL");
+function fechaCorta(d: string | null): string {
+  if (!d) return "—";
+  const [y, m, dd] = String(d).slice(0, 10).split("-");
+  return `${dd}-${m}-${y}`;
+}
 function fechaChile(iso: string | null): string {
   if (!iso) return "—";
   try {
@@ -175,6 +187,9 @@ function buildHtml(p: any, c: any, dom: any, cfg: any, aviso: Aviso, lineas: Lin
     </table>
   </td></tr>` : "";
 
+  // El vencimiento se muestra a clientes solo cuando la cobranza automática está activa
+  // (cobro_modo = activo); en pruebas se muestra siempre.
+  const venc = !doc.neutral && p.factura_vencimiento && (cfg.cobro_modo === "activo" || aviso.prueba) ? String(p.factura_vencimiento) : "";
   const pedidoTxt = grupo ? `${lineas.length} pedidos` : `Pedido ${esc(p.numero_guia || "")}`;
   const titulo = doc.neutral ? `${L.toUpperCase()} EMITIDA` : `AVISO DE COBRO &middot; ${L.toUpperCase()} EMITIDA`;
   const etiquetaMonto = doc.neutral ? "Monto total" : "Monto a pagar";
@@ -182,12 +197,13 @@ function buildHtml(p: any, c: any, dom: any, cfg: any, aviso: Aviso, lineas: Lin
     ? `Te informamos que se gener&oacute; la <b style="color:#0D1F3C;">${l} N&deg; ${esc(p.numero_documento_emitido)}</b> por ${grupo ? `tus <b style="color:#0D1F3C;">${lineas.length} pedidos</b> detallados m&aacute;s abajo` : `tu pedido <b style="color:#0D1F3C;">${esc(p.numero_guia || "")}</b>`}, correspondiente al servicio de despacho y distribuci&oacute;n de agua purificada Aquatrisq,
       por un total de <b style="color:#0D1F3C;">${clp(total)}</b>. Te la enviamos adjunta y, m&aacute;s abajo, encontrar&aacute;s los medios de pago disponibles.`
     : `Te enviamos adjunta la <b style="color:#0D1F3C;">${l} N&deg; ${esc(p.numero_documento_emitido)}</b> por el servicio de despacho y distribuci&oacute;n de agua purificada Aquatrisq${grupo ? `, que agrupa en un solo documento los <b style="color:#0D1F3C;">${lineas.length} pedidos</b> detallados m&aacute;s abajo` : ""},
-      por un total de <b style="color:#0D1F3C;">${clp(total)}</b>. Te agradecemos gestionar su pago.`;
+      por un total de <b style="color:#0D1F3C;">${clp(total)}</b>. Te agradecemos gestionar su pago${venc ? ` a m&aacute;s tardar el <b style="color:#0D1F3C;">${esc(fechaCorta(venc))}</b>` : ""}.`;
   const bloqueFinal = `
   <tr><td bgcolor="#EEF2FF" style="background:#EEF2FF;border:2px solid ${AZUL};border-radius:14px;padding:16px 20px;">
     <div style="font-size:10px;color:${NAVY};letter-spacing:1px;text-transform:uppercase;font-weight:800;margin-bottom:6px;font-family:Arial,sans-serif;">&#128179; ${doc.neutral ? "Medios de pago disponibles" : "Forma de pago"}</div>
     ${bloquePago}
     <div style="font-size:12px;color:#64748B;line-height:1.5;margin-top:10px;font-family:Arial,sans-serif;">${doc.neutral ? "Si tu pedido ya est&aacute; pagado, no consideres este aviso." : "Si ya realizaste el pago, puedes omitir este aviso o respondernos con el comprobante."}</div>
+    ${venc ? `<div style="font-size:11px;color:#64748B;line-height:1.5;margin-top:8px;font-family:Arial,sans-serif;">Las facturas impagas despu&eacute;s de su vencimiento quedan afectas a los intereses por mora y a la comisi&oacute;n de recuperaci&oacute;n que establece la Ley N&deg; 19.983 (art&iacute;culos 2&deg; bis y 2&deg; ter).</div>` : ""}
   </td></tr>`;
 
   return `<!DOCTYPE html>
@@ -214,6 +230,7 @@ function buildHtml(p: any, c: any, dom: any, cfg: any, aviso: Aviso, lineas: Lin
     <div style="color:#C7D2FE;font-size:11px;font-weight:800;letter-spacing:2px;font-family:Arial,sans-serif;">${titulo}</div>
     <div style="color:#FFFFFF;font-size:22px;font-weight:900;margin-top:8px;font-family:Arial,sans-serif;">${L} N&deg; ${esc(p.numero_documento_emitido)}</div>
     <div style="color:#E0E7FF;font-size:13px;margin-top:6px;font-family:Arial,sans-serif;">Emitida el ${esc(fechaChile(p.documento_emitido_en))} &middot; ${pedidoTxt}</div>
+    ${venc ? `<div style="display:inline-block;margin-top:10px;background:#F59E0B;color:#FFFFFF;border-radius:20px;padding:5px 14px;font-size:12px;font-weight:800;font-family:Arial,sans-serif;">Vence el ${esc(fechaCorta(venc))}</div>` : ""}
     <table role="presentation" cellpadding="0" cellspacing="0" style="margin:16px auto 0;">
       <tr><td bgcolor="#FFFFFF" style="background:#FFFFFF;border-radius:12px;padding:10px 22px;">
         <div style="font-size:10px;color:#64748B;letter-spacing:1px;text-transform:uppercase;font-weight:800;font-family:Arial,sans-serif;text-align:center;">${etiquetaMonto}</div>
@@ -233,6 +250,7 @@ function buildHtml(p: any, c: any, dom: any, cfg: any, aviso: Aviso, lineas: Lin
       ${fila(`N&deg; ${L}`, esc(p.numero_documento_emitido))}
       ${fila("Servicio", "Despacho y distribuci&oacute;n de agua purificada Aquatrisq")}
       ${fila("Fecha de emisi&oacute;n", esc(fechaChile(p.documento_emitido_en)))}
+      ${venc ? fila("Fecha de vencimiento", `<span style="color:#B45309;">${esc(fechaCorta(venc))}</span>`) : ""}
       ${grupo ? fila("Pedidos", `${lineas.length} (ver detalle)`) : fila("Pedido", esc(p.numero_guia || "—"))}
       ${c?.rut || p.rut_factura ? fila("RUT", esc(p.rut_factura || c.rut)) : ""}
       ${p.oc_numero ? fila("Orden de compra", "N&deg; " + esc(p.oc_numero)) : ""}
@@ -266,19 +284,31 @@ function b64(bytes: Uint8Array): string {
 
 const inList = (ids: string[]) => `in.(${ids.join(",")})`;
 
-async function procesar(pedidoId: string, cfg: any, forzarPrueba: boolean) {
-  const modo = forzarPrueba ? "prueba" : cfg.modo;
-  const tomados: string[] = (await sb("rpc/tomar_aviso_factura_grupo", { method: "POST", body: JSON.stringify({ p_pedido: pedidoId, p_modo: modo }) })) || [];
+async function procesar(pedidoId: string, cfg: any, forzarPrueba: boolean, vistaPrevia = false) {
+  const modo = forzarPrueba || vistaPrevia ? "prueba" : cfg.modo;
+  let tomados: string[];
+  if (vistaPrevia) {
+    const [base] = (await sb(`pedidos?id=eq.${pedidoId}&select=numero_documento_emitido,tipo_documento`)) || [];
+    if (!base?.numero_documento_emitido) return { pedido_id: pedidoId, error: "pedido sin documento" };
+    const grupo = (await sb(`pedidos?numero_documento_emitido=eq.${encodeURIComponent(base.numero_documento_emitido)}&tipo_documento=eq.${base.tipo_documento}&documento_emitido_url=not.is.null&select=id`)) || [];
+    tomados = grupo.map((x: any) => x.id);
+  } else {
+    tomados = (await sb("rpc/tomar_aviso_factura_grupo", { method: "POST", body: JSON.stringify({ p_pedido: pedidoId, p_modo: modo }) })) || [];
+  }
   if (!tomados.length) return { pedido_id: pedidoId, omitido: "ya enviado o incluido en otro aviso" };
 
-  const marcar = (patch: any) =>
+  const marcar = (patch: any) => vistaPrevia ? Promise.resolve(null) :
     sb(`avisos_factura?pedido_id=${inList(tomados)}`, { method: "PATCH", body: JSON.stringify(patch) });
 
   try {
-    const ps: any[] = await sb(`pedidos?id=${inList(tomados)}&select=id,numero_guia,cliente_id,domicilio_id,monto_total,rut_factura,tipo_documento,tipo_pago,por_cobrar,numero_documento_emitido,documento_emitido_en,documento_emitido_url,created_at,oc_numero,oc_adjunto_url,correos_factura_extra&order=created_at.asc`) || [];
+    const ps: any[] = await sb(`pedidos?id=${inList(tomados)}&select=id,numero_guia,cliente_id,domicilio_id,monto_total,rut_factura,tipo_documento,tipo_pago,por_cobrar,numero_documento_emitido,documento_emitido_en,documento_emitido_url,factura_vencimiento,created_at,oc_numero,oc_adjunto_url,correos_factura_extra&order=created_at.asc`) || [];
     const p = ps.find((x) => x.id === pedidoId) || ps[0];
     if (!p || !p.numero_documento_emitido || !p.documento_emitido_url) throw new Error("pedido sin documento o sin PDF");
     if (!p.oc_numero) { const o = ps.find((x) => x.oc_numero); if (o) p.oc_numero = o.oc_numero; }
+    if (vistaPrevia && !p.factura_vencimiento && String(p.tipo_documento) === "factura") {
+      const emi = p.documento_emitido_en ? new Date(p.documento_emitido_en).toLocaleDateString("en-CA", { timeZone: "America/Santiago" }) : new Date().toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
+      p.factura_vencimiento = await sb("rpc/aq_sumar_habiles", { method: "POST", body: JSON.stringify({ p_desde: emi, p_n: 2 }) });
+    }
 
     const tipo = String(p.tipo_documento || "factura");
     const esBoleta = tipo === "boleta";
@@ -402,9 +432,9 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const ids: string[] = Array.isArray(body.pedido_ids) ? body.pedido_ids : body.pedido_id ? [body.pedido_id] : [];
     if (!ids.length) return Response.json({ ok: false, error: "falta pedido_id" }, { status: 400 });
-    if (cfg.modo === "apagado" && !body.prueba) return Response.json({ ok: true, omitido: "apagado" });
+    if (cfg.modo === "apagado" && !body.prueba && !body.vista_previa) return Response.json({ ok: true, omitido: "apagado" });
     const resultados = [];
-    for (const id of ids.slice(0, 20)) resultados.push(await procesar(String(id), cfg, !!body.prueba));
+    for (const id of ids.slice(0, 20)) resultados.push(await procesar(String(id), cfg, !!body.prueba, !!body.vista_previa));
     return Response.json({ ok: true, resultados });
   } catch (e) {
     console.error("aviso-factura error:", e);
