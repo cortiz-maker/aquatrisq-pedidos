@@ -4,12 +4,12 @@
 //    de su próxima compra, para ofrecerles despacho ese mismo día.
 //  - Recordar: clientes a los que, según su ritmo, ya les toca pedir o se atrasaron.
 //  - Plan prepago: clientes cuyo consumo calza con el plan (máx. 4 recargas/mes, pedidos de 2+).
-// Fase de prueba: solo perfil admin (César). Los datos salen de las funciones
-// habitos_clientes() y oportunidades_ruta(), que rechazan a cualquier otro perfil.
+// Habilitado para admin (César) y operador (Jorge) desde el 10-dic-2026. Los datos salen de las
+// funciones habitos_clientes() y oportunidades_ruta(), que rechazan a cualquier otro perfil.
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabaseClient.js";
 
-export const habitosHabilitado = (rol) => rol === "admin";
+export const habitosHabilitado = (rol) => rol === "admin" || rol === "operador";
 
 const PRECIO_PLAN6 = 2000; // recarga 20 L en el plan de 6 meses (planes_catalogo PP6)
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
