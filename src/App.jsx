@@ -632,10 +632,12 @@ function esVentaConFactura(entrega, pedido) {
   // "Venta con Guía": entrega con guía de despacho electrónica; siempre va a factura.
   if (esVentaConGuia(entrega)) return true;
   if ((entrega.substatus || "").trim() !== "Venta") return false;
-  // El tipo de documento lo define el pedido en la app; el campo del chofer
-  // (formulario antiguo) solo se usa si el pedido no lo trae.
-  if (pedido?.tipo_documento) return pedido.tipo_documento === "factura";
-  return /factura/i.test(tipoDocumentoEntregaDT(entrega));
+  // Cierres con el formulario antiguo traen "Tipo de Documento": manda lo que
+  // marcó el chofer (así se trabajó hasta dic-2026). El formulario nuevo ya no lo
+  // pregunta: ahí manda el tipo de documento del pedido en la app.
+  const tdocDT = tipoDocumentoEntregaDT(entrega);
+  if (tdocDT) return /factura/i.test(tdocDT);
+  return pedido?.tipo_documento === "factura";
 }
 // Campo "N° Boleta/Factura/Voucher" — número referencial que el chofer puede dejar en terreno
 // (no es necesariamente el folio tributario final, por eso la app permite registrar el propio).
