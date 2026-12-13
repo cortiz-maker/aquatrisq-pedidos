@@ -311,9 +311,25 @@ function answersFromRaw(entrega) {
     .filter((x) => x.name && x.val !== "");
 }
 
+// Formulario simplificado (dic-2026): "¿Cómo se pagó?" reemplaza a Pago + Medio Pago.
+// Valores: "Ya estaba pagado" | "Transferencia" | "Efectivo" | "Tarjeta" |
+// "No pagó (por cobrar)" | "Sin cobro". Se leen ambos formatos (antiguo y nuevo).
+function comoSePagoDT(entrega) {
+  const a = answersFromRaw(entrega).find((x) => /c[oó]mo se pag/i.test(x.name));
+  return a ? a.val : null;
+}
 // ¿El chofer marcó "Pago = No" en el formulario de entrega? (= entregado sin pagar)
 function respPago(entrega) {
+  const nuevo = comoSePagoDT(entrega);
+  if (nuevo != null) return /no pag/i.test(nuevo) ? "No" : "Sí";
   const a = answersFromRaw(entrega).find((x) => x.name.trim().toLowerCase() === "pago");
+  return a ? a.val : null;
+}
+// Medio de pago informado por el chofer (formato antiguo o nuevo).
+function medioPagoDT(entrega) {
+  const nuevo = comoSePagoDT(entrega);
+  if (nuevo != null) return /no pag|ya estaba|sin cobro/i.test(nuevo) ? null : nuevo;
+  const a = answersFromRaw(entrega).find((x) => /medio.*pago/i.test(x.name));
   return a ? a.val : null;
 }
 function esPagoNo(entrega) {
@@ -321,7 +337,7 @@ function esPagoNo(entrega) {
   return v != null && /^\s*no\s*$/i.test(String(v));
 }
 function montoEntrega(entrega) {
-  const a = answersFromRaw(entrega).find((x) => /monto venta/i.test(x.name));
+  const a = answersFromRaw(entrega).find((x) => /monto (venta|cobrado)/i.test(x.name));
   if (!a) return 0;
   const n = Number(String(a.val).replace(/[^\d.-]/g, ""));
   return Number.isFinite(n) ? n : 0;
@@ -472,14 +488,13 @@ function montoRendicion(entrega) {
 function esEfectivoRecaudado(entrega) {
   if (!entrega) return false;
   if ((entrega.substatus || "").trim() !== "Venta") return false;
-  const ans = answersFromRaw(entrega);
-  const pago = ans.find((x) => /^pago$/i.test(x.name.trim()));
-  if (!pago || !/^\s*s[íi]\s*$/i.test(String(pago.val))) return false;
-  const medio = ans.find((x) => /medio.*pago/i.test(x.name));
-  return medio ? /efectivo/i.test(String(medio.val)) : false;
+  const pago = respPago(entrega);
+  if (!pago || !/^\s*s[íi]\s*$/i.test(String(pago))) return false;
+  const medio = medioPagoDT(entrega);
+  return medio ? /efectivo/i.test(String(medio)) : false;
 }
 function montoEfectivoRecaudado(entrega) {
-  const a = answersFromRaw(entrega).find((x) => /monto venta/i.test(x.name));
+  const a = answersFromRaw(entrega).find((x) => /monto (venta|cobrado)/i.test(x.name));
   if (!a) return 0;
   const n = Number(String(a.val).replace(/[^\d.-]/g, ""));
   return Number.isFinite(n) ? n : 0;
@@ -612,11 +627,14 @@ function tipoDocumentoEntregaDT(entrega) {
 function esVentaConGuia(entrega) {
   return /^venta con gu[ií]a$/i.test((entrega?.substatus || "").trim());
 }
-function esVentaConFactura(entrega) {
+function esVentaConFactura(entrega, pedido) {
   if (!entrega || !entregaGestionada(entrega)) return false;
   // "Venta con Guía": entrega con guía de despacho electrónica; siempre va a factura.
   if (esVentaConGuia(entrega)) return true;
   if ((entrega.substatus || "").trim() !== "Venta") return false;
+  // El tipo de documento lo define el pedido en la app; el campo del chofer
+  // (formulario antiguo) solo se usa si el pedido no lo trae.
+  if (pedido?.tipo_documento) return pedido.tipo_documento === "factura";
   return /factura/i.test(tipoDocumentoEntregaDT(entrega));
 }
 // Campo "N° Boleta/Factura/Voucher" — número referencial que el chofer puede dejar en terreno
@@ -2218,9 +2236,9 @@ export default function App() {
       });
       const lista = [];
       Object.values(entPorGuia).forEach((e) => {
-        if (!esVentaConFactura(e)) return;
         const p = pedPorGuia[e.guide];
         if (!p) return;
+        if (!esVentaConFactura(e, p)) return;
         const gestionadoEn = e.gestionado_en ? new Date(e.gestionado_en) : null;
         const dias = gestionadoEn ? Math.floor((Date.now() - gestionadoEn.getTime()) / 86400000) : 0;
         lista.push({
@@ -4740,6 +4758,15 @@ export default function App() {
         throw error;
       }
       actualizarCobranzaLocal(pedido.id, patch);
+      // Si el pedido aún no se entrega, DispatchTrack pasa a mostrar "NO COBRAR · Pagado"
+      // al chofer (best-effort: si la entrega ya se cerró, DT lo rechaza y no pasa nada).
+      if (!pedido.es_plan && pedido.numero_guia) {
+        fetch(`${PUENTE_URL}/api/dispatches/cobro`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ numero_guia: pedido.numero_guia }),
+        }).catch(() => {});
+      }
       // Pago anticipado registrado desde Facturas: refleja el estado en esa lista.
       setFacturasPend((prev) => (prev ? prev.map((f) => (f.pedidoId === pedido.id ? { ...f, ...patch } : f)) : prev));
       setOkCob(`${pedido.numero_guia || ""}: marcado Pagado (pagó el ${fechaCLTexto(fechaReal)})${archivo ? " con comprobante adjunto" : " · sin comprobante"}.`);

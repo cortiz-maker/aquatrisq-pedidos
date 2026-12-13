@@ -59,6 +59,9 @@ function esPagoNo(ent: any): boolean {
   const raw = ent?.raw; if (!raw) return false;
   const arr = raw.evaluation_answers || raw.form_answers || raw.end_form_answers || [];
   if (!Array.isArray(arr)) return false;
+  // Formulario simplificado (dic-2026): "¿Cómo se pagó?" = "No pagó (por cobrar)".
+  const nuevo = arr.find((x: any) => /c[oó]mo se pag/i.test(String(x.name || x.question || x.label || "")));
+  if (nuevo) return /no pag/i.test(String(nuevo.value ?? nuevo.answer ?? ""));
   const a = arr.find((x: any) => String(x.name || x.question || x.label || "").trim().toLowerCase() === "pago");
   if (!a) return false;
   let v = a.value; if (v === undefined || v === null || v === "") v = a.answer ?? a.text ?? a.option ?? a.selected ?? "";
