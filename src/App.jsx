@@ -2186,7 +2186,7 @@ export default function App() {
       const desde = new Date(hoy.getFullYear(), hoy.getMonth() - 8, 1).toISOString().slice(0, 10);
       const { data: peds, error: ePed } = await traerTodo(() => supabase
         .from("pedidos")
-        .select("id, numero_guia, cliente_id, domicilio_id, monto_total, rut_factura, numero_documento_emitido, documento_emitido_en, documento_emitido_url, factura_no_requerida, factura_diferida, tipo_documento, documento_inmediato, created_at")
+        .select("id, numero_guia, cliente_id, domicilio_id, monto_total, rut_factura, numero_documento_emitido, documento_emitido_en, documento_emitido_url, factura_no_requerida, factura_diferida, tipo_documento, documento_inmediato, created_at, cobro_cobrado, cobro_fecha_pago, cobro_medio_pago, cobro_respaldo_path, cobro_incobrable, consume_plan")
         .gte("created_at", desde)
         .order("id", { ascending: true }));
       if (ePed) throw ePed;
@@ -2238,6 +2238,13 @@ export default function App() {
           documento_emitido_url: p.documento_emitido_url || null,
           factura_no_requerida: !!p.factura_no_requerida,
           factura_diferida: !!p.factura_diferida,
+          monto_total: Number(p.monto_total) || 0,
+          cobro_cobrado: !!p.cobro_cobrado,
+          cobro_fecha_pago: p.cobro_fecha_pago || null,
+          cobro_medio_pago: p.cobro_medio_pago || null,
+          cobro_respaldo_path: p.cobro_respaldo_path || null,
+          cobro_incobrable: !!p.cobro_incobrable,
+          consume_plan: !!p.consume_plan,
         });
       });
       // Facturas pedidas al momento del pedido: entran de inmediato, sin esperar
@@ -2263,6 +2270,13 @@ export default function App() {
           documento_emitido_url: p.documento_emitido_url || null,
           factura_no_requerida: !!p.factura_no_requerida,
           factura_diferida: !!p.factura_diferida,
+          monto_total: Number(p.monto_total) || 0,
+          cobro_cobrado: !!p.cobro_cobrado,
+          cobro_fecha_pago: p.cobro_fecha_pago || null,
+          cobro_medio_pago: p.cobro_medio_pago || null,
+          cobro_respaldo_path: p.cobro_respaldo_path || null,
+          cobro_incobrable: !!p.cobro_incobrable,
+          consume_plan: !!p.consume_plan,
         });
       });
       lista.sort((a, b) => b.dias - a.dias);
@@ -4530,6 +4544,80 @@ export default function App() {
     }
   }
 
+  // ── Pago anticipado (Facturas) ──
+  // Cliente que paga la factura antes de que se despache el pedido. Cobranzas
+  // solo lista pedidos ya cerrados en DispatchTrack, así que el pago se registra
+  // desde Facturas con el mismo flujo contable (cobros_movimientos con fecha
+  // real, medio, cuenta y comprobante). Al despacharse, el pedido ya aparece
+  // Pagado en Cobranzas y no recibe avisos de vencimiento ni mora.
+  const pedidoDeFactura = (f) => ({
+    id: f.pedidoId,
+    numero_guia: f.numero_guia,
+    cliente_id: f.cliente_id,
+    monto_total: f.monto_total || f.monto,
+    tipo_documento: "factura",
+    numero_documento_emitido: f.numero_documento_emitido || null,
+  });
+  function abrirPagoAnticipado(f) {
+    setCobroRespaldoPedido(f.pedidoId);
+    setCobroRespaldoArchivo(null);
+    setCobroFechaPago(hoyCL());
+    setCobroMedio("transferencia");
+    setCobroCuenta(cuentaPorMedio("transferencia"));
+    if (!cuentasDinero.length) cargarCuentasDinero().then((l) => setCobroCuenta(cuentaPorMedio("transferencia", l)));
+    setErrorCob(""); setOkCob("");
+  }
+  function renderPagoAnticipado(f) {
+    if (!f.anticipada || !f.pedidoId || f.cobro_incobrable || f.consume_plan) return null;
+    if (f.cobro_cobrado) {
+      return (
+        <div className="aq-mini" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", margin: "2px 0 6px" }}>
+          <span className="aq-badge ok">Pagada anticipada{f.cobro_fecha_pago ? " · " + fechaCLTexto(f.cobro_fecha_pago) : ""}</span>
+          {f.cobro_medio_pago && <span className="aq-muted">{medioPagoLabel(f.cobro_medio_pago)}</span>}
+          {f.cobro_respaldo_path
+            ? <button className="aq-link" onClick={() => verRespaldoCobro(f.cobro_respaldo_path)}>Ver comprobante</button>
+            : <span className="aq-badge warn">Sin comprobante</span>}
+          <span className="aq-muted">Pendiente de despacho</span>
+        </div>
+      );
+    }
+    if (cobroRespaldoPedido !== f.pedidoId) {
+      return (
+        <div style={{ margin: "2px 0 6px" }}>
+          <button className="aq-link" onClick={() => abrirPagoAnticipado(f)}>💳 Registrar pago anticipado</button>
+        </div>
+      );
+    }
+    const enProceso = guardandoCob === f.pedidoId;
+    return (
+      <div className="aq-fact-acciones" style={{ margin: "4px 0 8px" }}>
+        <label className="aq-fecha-pago">
+          <span>Fecha real del pago</span>
+          <input type="date" value={cobroFechaPago} max={hoyCL()} onChange={(e) => setCobroFechaPago(e.target.value)} />
+        </label>
+        <label className="aq-fecha-pago">
+          <span>Medio</span>
+          <select value={cobroMedio} onChange={(e) => { setCobroMedio(e.target.value); const c = cuentaPorMedio(e.target.value); if (c) setCobroCuenta(c); }}>
+            {MEDIOS_PAGO.map((m) => <option key={m.v} value={m.v}>{m.l}</option>)}
+          </select>
+        </label>
+        <label className="aq-fecha-pago">
+          <span>Entró a</span>
+          <select value={cobroCuenta} onChange={(e) => setCobroCuenta(e.target.value)}>
+            <option value="">— Cuenta —</option>
+            {cuentasDinero.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+          </select>
+        </label>
+        <span className="aq-mini aq-muted">Comprobante:</span>
+        <input type="file" accept="image/*,application/pdf" title="Comprobante de pago (recomendado)" onChange={(e) => setCobroRespaldoArchivo(e.target.files?.[0] || null)} />
+        <button className="aq-btn-sec" disabled={enProceso || !cobroFechaPago || !cobroMedio || !cobroCuenta} onClick={() => marcarCobradoConRespaldo(pedidoDeFactura(f), cobroRespaldoArchivo, cobroFechaPago, cobroMedio, cobroCuenta)}>
+          {enProceso ? "Guardando…" : `Confirmar pago ${CLP(f.monto_total || f.monto)}`}
+        </button>
+        <button className="aq-link" onClick={() => { setCobroRespaldoPedido(null); setCobroRespaldoArchivo(null); }}>Cancelar</button>
+      </div>
+    );
+  }
+
   // Marca/desmarca Cobrado o Recuperado (estados independientes).
   async function marcarCobroCampo(pedido, campo) {
     // Al marcar "Cobrado" abrimos el panel de respaldo (comprobante opcional)
@@ -4647,6 +4735,8 @@ export default function App() {
         throw error;
       }
       actualizarCobranzaLocal(pedido.id, patch);
+      // Pago anticipado registrado desde Facturas: refleja el estado en esa lista.
+      setFacturasPend((prev) => (prev ? prev.map((f) => (f.pedidoId === pedido.id ? { ...f, ...patch } : f)) : prev));
       setOkCob(`${pedido.numero_guia || ""}: marcado Pagado (pagó el ${fechaCLTexto(fechaReal)})${archivo ? " con comprobante adjunto" : " · sin comprobante"}.`);
       setCobroRespaldoPedido(null);
       setCobroRespaldoArchivo(null);
@@ -7760,7 +7850,50 @@ export default function App() {
             </div>
 
             {errorFact && <div className="aq-error" style={{ marginBottom: 8 }}>{errorFact}</div>}
+            {errorCob && <div className="aq-result bad" style={{ marginBottom: 8 }}>{errorCob}</div>}
+            {okCob && <div className="aq-result ok" style={{ marginBottom: 8 }}>{okCob}</div>}
             {cargandoFact && <p className="aq-muted">Cargando facturas…</p>}
+
+            {!cargandoFact && facturasPend && (() => {
+              // Facturas ya emitidas de pedidos que aún no se despachan: aquí se
+              // registra el pago cuando el cliente paga por adelantado.
+              const q = buscarFact.trim().toLowerCase();
+              const anticipadas = facturasPend.filter((f) => f.anticipada && f.numero_documento_emitido && !f.cobro_incobrable && !f.consume_plan)
+                .filter((f) => !q || String(f.numero_guia).toLowerCase().includes(q) || String(f.numero_documento_emitido).includes(q) || (clientePorId[f.cliente_id]?.nombre || "").toLowerCase().includes(q));
+              if (!anticipadas.length) return null;
+              const pagadas = anticipadas.filter((f) => f.cobro_cobrado);
+              const totalPagado = pagadas.reduce((acc, f) => acc + (f.monto_total || f.monto), 0);
+              return (
+                <div className="aq-fact-grupo" style={{ marginBottom: 12 }}>
+                  <div className="aq-det-line aq-prov-cab aq-fact-head" onClick={() => setGrupoAbierto((prev) => ({ ...prev, "fact-anticipadas": !prev["fact-anticipadas"] }))}>
+                    <span>
+                      <strong>Facturadas antes del despacho ({anticipadas.length})</strong>
+                      <em className="aq-det-chofer">{pagadas.length} pagada(s) por anticipado · {CLP(totalPagado)}{anticipadas.length - pagadas.length ? ` · ${anticipadas.length - pagadas.length} sin pago registrado` : ""}</em>
+                    </span>
+                    <span className="aq-muted">{grupoAbierto["fact-anticipadas"] === false ? "▼" : "▲"}</span>
+                  </div>
+                  {grupoAbierto["fact-anticipadas"] !== false && (
+                    <div className="aq-fact-detalle">
+                      {anticipadas.map((f) => (
+                        <div key={"ant-" + f.numero_guia}>
+                          <div className="aq-det-line aq-prov-fact">
+                            <span>
+                              {clientePorId[f.cliente_id]?.nombre || "Cliente"}
+                              <em className="aq-det-chofer">Guía {f.numero_guia} · Factura {f.numero_documento_emitido}{f.documento_emitido_en ? " · " + new Date(f.documento_emitido_en).toLocaleDateString("es-CL") : ""}</em>
+                            </span>
+                            <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                              {CLP(f.monto_total || f.monto)}
+                              {f.documento_emitido_url && <button className="aq-link" onClick={() => verDocumentoEmitido(f.documento_emitido_url)}>Ver PDF</button>}
+                            </span>
+                          </div>
+                          {renderPagoAnticipado(f)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {!cargandoFact && facturasPend && facturasPend.length === 0 && (
               <p className="aq-muted">No hay pedidos con Factura pendiente en el período.</p>
             )}
@@ -7871,6 +8004,7 @@ export default function App() {
                                   )}
                                 </span>
                               </div>
+                              {renderPagoAnticipado(f)}
                               {modoInd && (
                                 <div className="aq-fact-acciones aq-fact-ind">
                                   <input
