@@ -635,6 +635,9 @@ function esVentaConFactura(entrega, pedido) {
   // Cierres con el formulario antiguo traen "Tipo de Documento": manda lo que
   // marcó el chofer (así se trabajó hasta dic-2026). El formulario nuevo ya no lo
   // pregunta: ahí manda el tipo de documento del pedido en la app.
+  // Si la factura se pidió junto con el pedido, antes del despacho (emisión
+  // anticipada), manda el pedido aunque el chofer haya marcado otra cosa.
+  if (pedido?.documento_inmediato && pedido?.tipo_documento === "factura") return true;
   const tdocDT = tipoDocumentoEntregaDT(entrega);
   if (tdocDT) return /factura/i.test(tdocDT);
   return pedido?.tipo_documento === "factura";
