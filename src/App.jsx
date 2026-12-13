@@ -2253,6 +2253,11 @@ export default function App() {
       (peds || []).forEach((p) => {
         if (!p.numero_guia || !p.documento_inmediato || p.tipo_documento !== "factura" || yaEnLista.has(p.numero_guia)) return;
         const creado = p.created_at ? new Date(p.created_at) : null;
+        // Si DispatchTrack ya cerró la entrega como venta (aunque el chofer haya
+        // marcado "Boleta / Voucher"), el pedido está entregado: no es anticipada.
+        const entDT = entPorGuia[p.numero_guia];
+        const entregadoDT = entregaGestionada(entDT) && /^venta/i.test((entDT?.substatus || "").trim());
+        const gestDT = entregadoDT && entDT.gestionado_en ? new Date(entDT.gestionado_en) : null;
         lista.push({
           numero_guia: p.numero_guia,
           pedidoId: p.id,
@@ -2261,9 +2266,9 @@ export default function App() {
           monto: Number(p.monto_total) || 0,
           numeroRef: "",
           rutFactura: p.rut_factura || "",
-          gestionadoEn: null,
-          dias: creado ? Math.floor((Date.now() - creado.getTime()) / 86400000) : 0,
-          anticipada: true,
+          dias: gestDT ? Math.floor((Date.now() - gestDT.getTime()) / 86400000) : (creado ? Math.floor((Date.now() - creado.getTime()) / 86400000) : 0),
+          gestionadoEn: gestDT,
+          anticipada: !entregadoDT,
           creadoEn: creado,
           numero_documento_emitido: p.numero_documento_emitido || "",
           documento_emitido_en: p.documento_emitido_en || null,
