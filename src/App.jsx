@@ -7861,18 +7861,12 @@ export default function App() {
               const anticipadas = facturasPend.filter((f) => f.anticipada && f.numero_documento_emitido && !f.cobro_incobrable && !f.consume_plan)
                 .filter((f) => !q || String(f.numero_guia).toLowerCase().includes(q) || String(f.numero_documento_emitido).includes(q) || (clientePorId[f.cliente_id]?.nombre || "").toLowerCase().includes(q));
               if (!anticipadas.length) return null;
-              const pagadas = anticipadas.filter((f) => f.cobro_cobrado);
-              const totalPagado = pagadas.reduce((acc, f) => acc + (f.monto_total || f.monto), 0);
+              // De la última emitida a la más antigua.
+              const numDoc = (f) => Number(String(f.numero_documento_emitido).replace(/\D/g, "")) || 0;
+              anticipadas.sort((x, y) => (new Date(y.documento_emitido_en || 0) - new Date(x.documento_emitido_en || 0)) || (numDoc(y) - numDoc(x)));
               return (
                 <div className="aq-fact-grupo" style={{ marginBottom: 12 }}>
-                  <div className="aq-det-line aq-prov-cab aq-fact-head" onClick={() => setGrupoAbierto((prev) => ({ ...prev, "fact-anticipadas": !prev["fact-anticipadas"] }))}>
-                    <span>
-                      <strong>Facturadas antes del despacho ({anticipadas.length})</strong>
-                      <em className="aq-det-chofer">{pagadas.length} pagada(s) por anticipado · {CLP(totalPagado)}{anticipadas.length - pagadas.length ? ` · ${anticipadas.length - pagadas.length} sin pago registrado` : ""}</em>
-                    </span>
-                    <span className="aq-muted">{grupoAbierto["fact-anticipadas"] === false ? "▼" : "▲"}</span>
-                  </div>
-                  {grupoAbierto["fact-anticipadas"] !== false && (
+                  <div className="aq-det-line aq-prov-cab"><strong>Facturadas antes del despacho</strong></div>
                     <div className="aq-fact-detalle">
                       {anticipadas.map((f) => (
                         <div key={"ant-" + f.numero_guia}>
@@ -7890,7 +7884,6 @@ export default function App() {
                         </div>
                       ))}
                     </div>
-                  )}
                 </div>
               );
             })()}
