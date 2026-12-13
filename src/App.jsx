@@ -4554,7 +4554,7 @@ export default function App() {
     id: f.pedidoId,
     numero_guia: f.numero_guia,
     cliente_id: f.cliente_id,
-    monto_total: f.monto_total || f.monto,
+    monto_total: f.anticipada ? (f.monto_total || f.monto) : (f.monto || f.monto_total),
     tipo_documento: "factura",
     numero_documento_emitido: f.numero_documento_emitido || null,
   });
@@ -4567,24 +4567,24 @@ export default function App() {
     if (!cuentasDinero.length) cargarCuentasDinero().then((l) => setCobroCuenta(cuentaPorMedio("transferencia", l)));
     setErrorCob(""); setOkCob("");
   }
-  function renderPagoAnticipado(f) {
-    if (!f.anticipada || !f.pedidoId || f.cobro_incobrable || f.consume_plan) return null;
+  function renderPagoAnticipado(f, todas) {
+    if ((!f.anticipada && !todas) || !f.pedidoId || f.cobro_incobrable || f.consume_plan) return null;
     if (f.cobro_cobrado) {
       return (
         <div className="aq-mini" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", margin: "2px 0 6px" }}>
-          <span className="aq-badge ok">Pagada anticipada{f.cobro_fecha_pago ? " · " + fechaCLTexto(f.cobro_fecha_pago) : ""}</span>
+          <span className="aq-badge ok">{f.anticipada ? "Pagada anticipada" : "Pagada"}{f.cobro_fecha_pago ? " · " + fechaCLTexto(f.cobro_fecha_pago) : ""}</span>
           {f.cobro_medio_pago && <span className="aq-muted">{medioPagoLabel(f.cobro_medio_pago)}</span>}
           {f.cobro_respaldo_path
             ? <button className="aq-link" onClick={() => verRespaldoCobro(f.cobro_respaldo_path)}>Ver comprobante</button>
             : <span className="aq-badge warn">Sin comprobante</span>}
-          <span className="aq-muted">Pendiente de despacho</span>
+          {f.anticipada && <span className="aq-muted">Pendiente de despacho</span>}
         </div>
       );
     }
     if (cobroRespaldoPedido !== f.pedidoId) {
       return (
         <div style={{ margin: "2px 0 6px" }}>
-          <button className="aq-link" onClick={() => abrirPagoAnticipado(f)}>💳 Registrar pago anticipado</button>
+          <button className="aq-link" onClick={() => abrirPagoAnticipado(f)}>💳 {f.anticipada ? "Registrar pago anticipado" : "Registrar pago"}</button>
         </div>
       );
     }
@@ -4611,7 +4611,7 @@ export default function App() {
         <span className="aq-mini aq-muted">Comprobante:</span>
         <input type="file" accept="image/*,application/pdf" title="Comprobante de pago (recomendado)" onChange={(e) => setCobroRespaldoArchivo(e.target.files?.[0] || null)} />
         <button className="aq-btn-sec" disabled={enProceso || !cobroFechaPago || !cobroMedio || !cobroCuenta} onClick={() => marcarCobradoConRespaldo(pedidoDeFactura(f), cobroRespaldoArchivo, cobroFechaPago, cobroMedio, cobroCuenta)}>
-          {enProceso ? "Guardando…" : `Confirmar pago ${CLP(f.monto_total || f.monto)}`}
+          {enProceso ? "Guardando…" : `Confirmar pago ${CLP(pedidoDeFactura(f).monto_total)}`}
         </button>
         <button className="aq-link" onClick={() => { setCobroRespaldoPedido(null); setCobroRespaldoArchivo(null); }}>Cancelar</button>
       </div>
@@ -7930,7 +7930,7 @@ export default function App() {
               );
 
               const conPendientes = listaFiltrada.filter((g) => g.pend.length || g.dif.length);
-              const soloResueltos = listaFiltrada.filter((g) => !g.pend.length && !g.dif.length && (g.emit.length || g.noReq.length));
+              const soloResueltos = listaFiltrada.filter((g) => g.emit.length || g.noReq.length);
 
               if (!conPendientes.length && !soloResueltos.length) {
                 return <p className="aq-muted">{q ? "Sin resultados para la búsqueda." : "No hay pedidos con Factura pendiente en el período."}</p>;
@@ -8069,58 +8069,46 @@ export default function App() {
                     );
                   })}
 
-                  {soloResueltos.length > 0 && (
-                    <div className="aq-fact-grupo" style={{ marginTop: 14 }}>
-                      <div
-                        className="aq-det-line aq-prov-cab aq-fact-head"
-                        onClick={() => setGrupoAbierto((prev) => ({ ...prev, "fact-emitidas-section": !prev["fact-emitidas-section"] }))}
-                      >
-                        <span><strong>Emitidas ({soloResueltos.length})</strong></span>
-                        <span className="aq-muted">{grupoAbierto["fact-emitidas-section"] ? "▲" : "▼"}</span>
-                      </div>
-
-                      {grupoAbierto["fact-emitidas-section"] && soloResueltos.map((g) => {
-                        const claveG = "fact-r-" + g.key;
-                        const abierto = !!grupoAbierto[claveG];
-                        return (
-                          <div className="aq-fact-grupo" key={"r" + g.key}>
-                            <div className="aq-det-line aq-prov-fact aq-fact-head" onClick={() => setGrupoAbierto((prev) => ({ ...prev, [claveG]: !prev[claveG] }))}>
-                              <span>
-                                {g.nombre}{g.rut ? " · " + g.rut : ""}
-                                <em className="aq-det-chofer">
-                                  {g.varios ? `${g.nLocales} locales · ` : ""}{g.emit.length > 0 ? `${g.emit.length} emitida(s)` : ""}{g.noReq.length > 0 ? `${g.emit.length ? " · " : ""}${g.noReq.length} sin factura requerida` : ""}
-                                </em>
-                              </span>
-                              <span className="aq-muted">{abierto ? "▲" : "▼"}</span>
-                            </div>
-                            {abierto && (
-                              <div className="aq-fact-detalle">
-                                {g.emit.map((f) => (
-                                  <div className="aq-det-line aq-prov-fact" key={f.numero_guia}>
-                                    <span>
-                                      Guía {f.numero_guia}
-                                      <em className="aq-det-chofer">{g.varios ? (clientePorId[f.cliente_id]?.nombre || "Cliente") + " · " : ""}Doc. {f.numero_documento_emitido}{f.documento_emitido_en ? " · " + new Date(f.documento_emitido_en).toLocaleDateString("es-CL") : ""}</em>
-                                    </span>
-                                    <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                                      {CLP(f.monto)}
-                                      {f.documento_emitido_url && <button className="aq-link" onClick={() => verDocumentoEmitido(f.documento_emitido_url)}>Ver PDF</button>}
-                                      <button className="aq-link" onClick={() => deshacerDocumentoEmitido(f.numero_guia)}>Deshacer</button>
-                                    </span>
-                                  </div>
-                                ))}
-                                {g.noReq.map((f) => (
-                                  <div className="aq-det-line aq-prov-fact" key={"nr" + f.numero_guia}>
-                                    <span>Guía {f.numero_guia}<em className="aq-det-chofer">Marcada sin factura requerida</em></span>
-                                    <button className="aq-link" onClick={() => deshacerFacturaNoRequerida(f.numero_guia)}>Deshacer</button>
-                                  </div>
-                                ))}
+                  {(() => {
+                    // Emitidas: lista abierta, de la última emitida a la más antigua,
+                    // con registro de pago en cada factura. Las facturadas antes del
+                    // despacho ya salen en su propio bloque arriba.
+                    const numDoc = (f) => Number(String(f.numero_documento_emitido).replace(/\D/g, "")) || 0;
+                    const emitidas = listaFiltrada.flatMap((g) => g.emit.map((f) => ({ ...f, _varios: g.varios })))
+                      .filter((f) => !f.anticipada)
+                      .sort((x, y) => (new Date(y.documento_emitido_en || 0) - new Date(x.documento_emitido_en || 0)) || (numDoc(y) - numDoc(x)));
+                    const noReq = listaFiltrada.flatMap((g) => g.noReq);
+                    if (!emitidas.length && !noReq.length) return null;
+                    return (
+                      <div className="aq-fact-grupo" style={{ marginTop: 14 }}>
+                        <div className="aq-det-line aq-prov-cab"><strong>Emitidas</strong></div>
+                        <div className="aq-fact-detalle">
+                          {emitidas.map((f) => (
+                            <div key={"em-" + f.numero_guia}>
+                              <div className="aq-det-line aq-prov-fact">
+                                <span>
+                                  {clientePorId[f.cliente_id]?.nombre || "Cliente"}
+                                  <em className="aq-det-chofer">Guía {f.numero_guia} · Factura {f.numero_documento_emitido}{f.documento_emitido_en ? " · " + new Date(f.documento_emitido_en).toLocaleDateString("es-CL") : ""}</em>
+                                </span>
+                                <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                                  {CLP(f.monto)}
+                                  {f.documento_emitido_url && <button className="aq-link" onClick={() => verDocumentoEmitido(f.documento_emitido_url)}>Ver PDF</button>}
+                                  <button className="aq-link" onClick={() => deshacerDocumentoEmitido(f.numero_guia)}>Deshacer</button>
+                                </span>
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                              {renderPagoAnticipado(f, true)}
+                            </div>
+                          ))}
+                          {noReq.map((f) => (
+                            <div className="aq-det-line aq-prov-fact" key={"nr" + f.numero_guia}>
+                              <span>{clientePorId[f.cliente_id]?.nombre || "Cliente"}<em className="aq-det-chofer">Guía {f.numero_guia} · Marcada sin factura requerida</em></span>
+                              <button className="aq-link" onClick={() => deshacerFacturaNoRequerida(f.numero_guia)}>Deshacer</button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </>
               );
             })()}
