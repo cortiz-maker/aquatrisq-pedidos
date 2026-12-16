@@ -18,6 +18,7 @@
 //
 // Llamada manual: { pedido_id, prueba: true } → va solo a correo_prueba, con PRUEBA en el asunto,
 // y no marca el pedido como enviado. { pedido_id, reenviar: true } permite reenviar.
+// Sin RUT de quien recibe → "No lo indica". Aquatrisq entrega siempre el documento en digital.
 // 16-12-2026 (César): acuse de recibo en la copia cedible, solo hoja cedible, sin recuadro de
 // recepción en el pie; transporte "Aquatrisq by Quantrex"; Recinto = GPS de la firma; facturas.
 
@@ -293,6 +294,8 @@ async function procesar(pedidoId: string, cfg: any, prueba: boolean, reenviar: b
   const rs = respuestas(e);
   const nombre = busca(rs, /nombre.*recibe/i) || String(e.recibido_por || "").trim();
   const rut = busca(rs, /rut/i);
+  // Si quien recibe no entrega su RUT se registra igual el resto (misma metodología Quantrex).
+  const rutDoc = rut || "No lo indica";
   const firma = busca(rs, /firma/i);
   const obs = busca(rs, /^comentarios?$/i);
   const bidPend = busca(rs, /bid[oó]n.*pendiente/i);
@@ -333,7 +336,7 @@ async function procesar(pedidoId: string, cfg: any, prueba: boolean, reenviar: b
   const choferPat = [String(e.chofer || p.creado_por || "").trim(), String(e.truck_identifier || "").trim()].filter(Boolean).join(" · ");
   const nodos = [
     { titulo: "LLEGADA A DESTINO", linea1: `${hm(e.arrived_at)} hrs`, linea2: [d?.etiqueta?.split("/")[0]?.trim(), d?.comuna].filter(Boolean).join(", ") || String(e.contact_address || "") },
-    { titulo: "ENTREGA Y RECEPCIÓN", linea1: `${hm(e.gestionado_en)} hrs${gps ? " · GPS " + gps : ""}`, linea2: [nombre, rut ? "RUT " + rut : ""].filter(Boolean).join(" · ") || "—", final: true },
+    { titulo: "ENTREGA Y RECEPCIÓN", linea1: `${hm(e.gestionado_en)} hrs${gps ? " · GPS " + gps : ""}`, linea2: [nombre, rut ? "RUT " + rut : "RUT no lo indica"].filter(Boolean).join(" · "), final: true },
     { titulo: "TRANSPORTE", linea1: TRANSPORTE, linea2: choferPat || "—" },
   ];
   const nota = `Pedido ${p.numero_guia} · ${empresa} · Registro de recepción generado por la plataforma Aquatrisq al cerrar la entrega (nombre, RUT, firma, hora y geolocalización). Aquatrisq es una empresa Quantrex.`;
@@ -344,7 +347,7 @@ async function procesar(pedidoId: string, cfg: any, prueba: boolean, reenviar: b
   for (const doc of docs) {
     let bytes = await leerObjeto(doc.path);
     if (!bytes) continue;
-    const r = await llenarCedible(bytes, { nombre, rut, fecha: fechaCorta(e.gestionado_en || e.arrived_at), recinto: gps }, firmaBytes, firmaEjemplo);
+    const r = await llenarCedible(bytes, { nombre, rut: rutDoc, fecha: fechaCorta(e.gestionado_en || e.arrived_at), recinto: gps }, firmaBytes, firmaEjemplo);
     bytes = r.bytes; cedibleInfo[doc.tipo] = r.paginas;
     if (r.paginas.length) bytes = await soloPaginas(bytes, r.paginas);
     const sellado = await conTrazabilidad(bytes, { pedido: p.numero_guia, nodos, nota });
@@ -420,7 +423,7 @@ async function procesar(pedidoId: string, cfg: any, prueba: boolean, reenviar: b
   </td></tr>
   ${tarjeta("Recibido por", `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       ${fila("Nombre", esc(nombre || "—"))}
-      ${fila("RUT", esc(rut || "—"))}
+      ${fila("RUT", esc(rut || "No lo indica quien recibe"))}
       ${gps ? fila("Ubicaci&oacute;n", `<a href="${esc(mapa)}" style="color:${ACENTO};text-decoration:none;">${esc(gps)}</a>`) : ""}
       ${obs ? fila("Observaci&oacute;n", esc(obs)) : ""}
     </table>
