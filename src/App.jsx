@@ -738,6 +738,13 @@ const RESPONSABLE_EFECTIVO = "Italo Loiza";
 // fecha queda como estaba (cuadrado con lo que declararon Italo y Jorge).
 const CORTE_CAJA_POR_PERSONA = "2026-12-14";
 const CAJA_CESAR = "César Ortiz";
+// Efectivo recibido por alguien distinto a lo que dice el cierre de DispatchTrack.
+// Clave = guía sin guiones. Reemplaza la recaudación de esa guía (monto, responsable y fecha).
+const EFECTIVO_MANUAL = {
+  // Cecilia Gómez (Estación Central): el marido le pagó $5.000 en efectivo a César; en DT quedó
+  // como transferencia. El excedente quedó como abono a favor de la clienta.
+  "AQ01707": { monto: 5000, resp: CAJA_CESAR, fecha: "2026-12-15", chofer: "César Ortiz" },
+};
 const RESPONSABLES_CAJA = [RESPONSABLE_EFECTIVO, CAJA_CESAR];
 function responsableCaja(nombre, fecha) {
   const n = String(nombre || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -990,7 +997,13 @@ async function calcularCajaMes(mesKey) {
       const fechaMov = String(e.gestionado_en || "").slice(0, 10);
       const { sc, resp, mes } = slotChofer(chofer, fechaMov.slice(0, 7) || mesDeGuia[e.guide], fechaMov);
       const mv = { chofer, resp, mes, fecha: fechaMov };
-      if (esEfectivoRecaudado(e)) {
+      const man = EFECTIVO_MANUAL[gN];
+      if (man) {
+        const r = slotChofer(man.resp, man.fecha.slice(0, 7), man.fecha);
+        r.sc.recaudacion += man.monto;
+        efectivo.recaudacion += man.monto;
+        efectivo.recaudaciones.push({ guide: e.guide, monto: man.monto, chofer: man.chofer, resp: r.resp, mes: r.mes, fecha: man.fecha });
+      } else if (esEfectivoRecaudado(e)) {
         const m = montoEfectivoRecaudado(e);
         efectivo.recaudacion += m; sc.recaudacion += m;
         efectivo.recaudaciones.push({ guide: e.guide, monto: m, ...mv });
