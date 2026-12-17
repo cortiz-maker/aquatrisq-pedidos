@@ -11695,7 +11695,10 @@ function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
             <button type="button" className={"aq-efch-p" + (sel === c.chofer ? " sel" : "")} key={c.chofer} onClick={() => setSel(c.chofer)}>
               <span>👤 {c.chofer}</span>
               <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
-              <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
+              {(() => {
+                const mm = (ef.porMesPersona?.[c.chofer] || []).find((x) => x.mes === ef.mesKey) || { recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 };
+                return <em>En {etiquetaMes(ef.mesKey).split(" ")[0].toLowerCase()}: recaudó {CLP(mm.recaudacion)} · gastó {CLP(mm.comprasNoRend + mm.compraProvPagado)} · rindió {CLP(mm.rendicion)}</em>;
+              })()}
             </button>
           ))}
         </div>
