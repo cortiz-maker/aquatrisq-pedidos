@@ -11143,6 +11143,7 @@ button.aq-efch-p { font:inherit; text-align:left; cursor:pointer; }
 .aq-efch-p.sel { background:#185FA5; border-color:#185FA5; color:#fff; }
 .aq-efch-p.sel strong, .aq-efch-p.sel span { color:#fff; }
 .aq-efch-p.sel em { color:#dbe9f8; }
+.aq-efch-neg { display:block; margin-top:4px; padding:6px 8px; border-radius:8px; background:#fdecec; color:#b42318 !important; font-style:normal; font-size:12px; font-weight:600; }
 .aq-efch-mes-tit { margin:14px 0 4px; font-size:12px; font-weight:800; color:#1f2d6b; text-transform:uppercase; letter-spacing:.04em; }
 .aq-efch strong.neg { color:#d63b3a; }
 .aq-efch-mes { margin-top:12px; overflow-x:auto; }
@@ -11676,6 +11677,7 @@ function DesgloseEfectivoMes({ ef, CLP }) {
               <div className="aq-desglose-row"><span>(−) Rendición entregada</span><strong className="neg">−{CLP(r.rendicion)}</strong></div>
               <div className="aq-desglose-row total"><span>= Efectivo en poder</span><strong>{CLP(final)}</strong></div>
             </div>
+            {Math.round(final) < 0 && <p className="aq-efch-neg" style={{ margin: "6px 0 0" }}>Saldo negativo: {n.split(" ")[0]} gastó {CLP(-final)} más de lo que tenía en efectivo de Aquatrisq. Esa diferencia la puso de su bolsillo y Aquatrisq se la debe.</p>}
             {rec.length + com.length + prov.length + ren.length === 0 && <p className="aq-muted" style={{ margin: "6px 0 0" }}>Sin movimientos en efectivo este mes.</p>}
             <Lista titulo="Recaudación de efectivo" items={rec} texto={(x) => "Guía " + x.guide} />
             <Lista titulo="Compras pagadas en ruta" items={com} texto={(x) => x.tipo + (x.guide ? " · " + x.guide : "")} />
@@ -11718,7 +11720,10 @@ function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
               <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
               {(() => {
                 const mm = (ef.porMesPersona?.[c.chofer] || []).find((x) => x.mes === ef.mesKey) || { recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 };
-                return <em>En {etiquetaMes(ef.mesKey).split(" ")[0].toLowerCase()}: recaudó {CLP(mm.recaudacion)} · gastó {CLP(mm.comprasNoRend + mm.compraProvPagado)} · rindió {CLP(mm.rendicion)}</em>;
+                return <>
+                  <em>En {etiquetaMes(ef.mesKey).split(" ")[0].toLowerCase()}: recaudó {CLP(mm.recaudacion)} · gastó {CLP(mm.comprasNoRend + mm.compraProvPagado)} · rindió {CLP(mm.rendicion)}</em>
+                  {Math.round(c.aRendir) < 0 && <em className="aq-efch-neg">Gastó {CLP(-c.aRendir)} más de lo que tenía en efectivo: lo puso de su bolsillo y Aquatrisq se lo debe.</em>}
+                </>;
               })()}
             </button>
           ))}
