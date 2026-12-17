@@ -738,6 +738,14 @@ const RESPONSABLE_EFECTIVO = "Italo Loiza";
 // fecha queda como estaba (cuadrado con lo que declararon Italo y Jorge).
 const CORTE_CAJA_POR_PERSONA = "2026-12-14";
 const CAJA_CESAR = "César Ortiz";
+// Regla (17-dic-2026): en DispatchTrack vale quien gestionó la entrega con su usuario móvil, no el
+// chofer con que se cargó el pedido. El webhook no trae el usuario móvil, así que se usa el vehículo
+// de la ruta: las rutas del usuario de César (AQ1) van en su furgón.
+const PATENTE_PERSONA = { SCPC29: "Cesar Ortiz" };
+function choferRealDT(e) {
+  const pat = String(e?.truck_identifier || e?.raw?.truck_identifier || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return PATENTE_PERSONA[pat] || (e?.chofer || "").trim();
+}
 // Efectivo recibido por alguien distinto a lo que dice el cierre de DispatchTrack.
 // Clave = guía sin guiones. Reemplaza la recaudación de esa guía (monto, responsable y fecha).
 const EFECTIVO_MANUAL = {
@@ -992,7 +1000,7 @@ async function calcularCajaMes(mesKey) {
     Object.values(porGuia).forEach((e) => {
       const gN = normGuia(e.guide);
       if (EXCLUIR_GUIAS.has(gN)) return;
-      const chofer = CHOFER_OVERRIDE[gN] || (e.chofer || "").trim() || "Sin chofer";
+      const chofer = CHOFER_OVERRIDE[gN] || choferRealDT(e) || "Sin chofer";
       // Mes y fecha reales del movimiento (cuando se cerró en DispatchTrack); si falta, el del pedido.
       const fechaMov = String(e.gestionado_en || "").slice(0, 10);
       const { sc, resp, mes } = slotChofer(chofer, fechaMov.slice(0, 7) || mesDeGuia[e.guide], fechaMov);
