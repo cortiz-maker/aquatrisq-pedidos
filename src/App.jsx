@@ -369,6 +369,23 @@ const PROVEEDORES_COMPRA = [
   { value: "205-1 - DALI", label: "Dalí" },
   { value: "Cubita", label: "Cubita" },
 ];
+// Proveedores recurrentes (agua): tienen su propia tarjeta en Pagos a proveedor.
+// Todo lo demás (estacionamientos, lavados, revisión técnica…) va agrupado en "Otros proveedores".
+const RE_PROV_RECURRENTE = /aguas\s*altas|fine|dal[ií]|cubita/i;
+const CATEGORIAS_OTROS = [
+  { cat: "Estacionamiento", re: /estacionam|parqu[ií]metro|parking/i },
+  { cat: "Lavado", re: /lavado|lava\s*auto|car\s*wash/i },
+  { cat: "Revisión técnica", re: /revisi[oó]n\s*t[eé]cnica|plant[a]?\s*de\s*revisi/i },
+  { cat: "Neumáticos y vulcanización", re: /vulcaniz|neum[aá]tic|rueda|pinchad/i },
+  { cat: "Combustible", re: /combustible|bencin|di[eé]sel|petr[oó]leo|copec|shell|petrobras|aramco/i },
+  { cat: "Peajes y TAG", re: /peaje|autopista|\btag\b/i },
+  { cat: "Mantención y taller", re: /mantenci|taller|mec[aá]nic|repuesto|aceite/i },
+  { cat: "Ajustes de caja", re: /ajuste de caja/i },
+];
+function categoriaOtroProveedor(d) {
+  const txt = `${d.proveedor || ""} ${d.detalleCompra || ""}`;
+  return (CATEGORIAS_OTROS.find((c) => c.re.test(txt)) || { cat: "Otros gastos" }).cat;
+}
 // Desplegable de proveedor. Si una compra antigua trae un proveedor que ya no está vigente,
 // se muestra igual (marcado) para no perder el dato al editar.
 function SelectProveedorCompra({ value, onChange }) {
@@ -7556,6 +7573,35 @@ export default function App() {
                 return { proveedor: g.proveedor, pendientes, pagadas, gen, pend, pag, pct, pendArrastre, nArrastre: g.arrastre.length };
               });
               listaProv.sort((a, b) => b.pend - a.pend || b.gen - a.gen);
+              // Recurrentes con tarjeta propia; el resto se junta en "Otros proveedores" por categoría.
+              const listaRec = listaProv.filter((g) => RE_PROV_RECURRENTE.test(g.proveedor));
+              const listaOtros = listaProv.filter((g) => !RE_PROV_RECURRENTE.test(g.proveedor));
+              const resumirGrupo = (nombre, gs, extra) => {
+                const pendientes = gs.flatMap((g) => g.pendientes).sort(porFecha);
+                const pagadas = gs.flatMap((g) => g.pagadas).sort(porFecha);
+                const gen = gs.reduce((t, g) => t + g.gen, 0);
+                const pend = gs.reduce((t, g) => t + g.pend, 0);
+                const pag = gs.reduce((t, g) => t + g.pag, 0);
+                const pendArrastre = gs.reduce((t, g) => t + g.pendArrastre, 0);
+                return { proveedor: nombre, pendientes, pagadas, gen, pend, pag, pct: gen > 0 ? Math.round((pag / gen) * 100) : 0, pendArrastre, ...extra };
+              };
+              let grupoOtros = null;
+              if (listaOtros.length) {
+                const porCat = {};
+                listaOtros.forEach((g) => {
+                  [...g.pendientes, ...g.pagadas].forEach((d) => {
+                    const c = categoriaOtroProveedor(d);
+                    if (!porCat[c]) porCat[c] = { pendientes: [], pagadas: [], gen: 0, pend: 0, pag: 0, pendArrastre: 0 };
+                    const pc = porCat[c], sal = d.saldo ?? d.monto;
+                    if (d.pagado) pc.pagadas.push(d); else pc.pendientes.push(d);
+                    if (d.arrastre) pc.pendArrastre += sal; else pc.gen += d.monto;
+                    if (!d.pagado) pc.pend += sal;
+                  });
+                });
+                const subgrupos = Object.entries(porCat).map(([cat, pc]) => resumirGrupo(cat, [{ ...pc, pag: pc.gen - (pc.pend - pc.pendArrastre) }], { esCategoria: true }))
+                  .sort((a, b) => b.pend - a.pend || b.gen - a.gen);
+                grupoOtros = resumirGrupo("Otros proveedores", subgrupos, { subgrupos });
+              }
 
               return (
                 <>
@@ -7593,8 +7639,9 @@ export default function App() {
                     <p className="aq-muted">No hay compras a proveedor generadas en {etiquetaMes(mesProv).toLowerCase()}.</p>
                   )}
 
-                  {listaProv.map((g) => {
-                    const claveG = "prov-" + g.proveedor;
+                  {(() => {
+                  const tarjetaProv = (g, anidada) => {
+                    const claveG = (anidada ? "provcat-" : "prov-") + g.proveedor;
                     const abierto = !!grupoAbierto[claveG];
                     const seleccionadas = g.pendientes.filter((d) => seleccionPago[d.numero_guia]);
                     const totalSel = seleccionadas.reduce((s, d) => s + (d.saldo ?? d.monto), 0);
@@ -7602,7 +7649,7 @@ export default function App() {
                     const rDona = 26, cDona = 2 * Math.PI * rDona;
                     const largoPago = (g.pct / 100) * cDona;
                     return (
-                      <div className="aq-prov-tarjeta" key={g.proveedor}>
+                      <div className={"aq-prov-tarjeta" + (anidada ? " aq-prov-anidada" : "")} key={(anidada ? "cat-" : "") + g.proveedor}>
                         <div className="aq-prov-tarjeta-head" onClick={() => setGrupoAbierto((prev) => ({ ...prev, [claveG]: !prev[claveG] }))}>
                           <div className="aq-prov-dona">
                             <svg viewBox="0 0 64 64" width="52" height="52" role="img" aria-label={`${g.proveedor}: ${g.pct}% pagado`}>
@@ -7674,7 +7721,7 @@ export default function App() {
                                     />
                                   )}
                                   <span style={{ flex: 1 }}>
-                                    Guía {d.numero_guia}
+                                    {g.esCategoria ? `${d.proveedor} · ${d.numero_guia}` : `Guía ${d.numero_guia}`}
                                     {d.arrastre && <span className="aq-deuda-ant">Deuda de {etiquetaMes(d.mes_deuda).toLowerCase()}</span>}
                                     <em className="aq-det-chofer">Generada {d.fecha_deuda_txt} · {d.chofer}{ab > 0 ? ` · Abonado ${CLP(ab)} · Saldo ${CLP(saldo)}` : ""}</em>
                                     <em className="aq-det-chofer">{textoCantProv(d)}</em>
@@ -7694,7 +7741,7 @@ export default function App() {
                             {g.pagadas.length > 0 && <strong style={{ display: "block", marginTop: 14 }}>Pagadas</strong>}
                             {g.pagadas.map((d, i) => (
                               <div className="aq-det-line aq-prov-fact" key={"pag" + i}>
-                                <span>Guía {d.numero_guia}
+                                <span>{g.esCategoria ? `${d.proveedor} · ${d.numero_guia}` : `Guía ${d.numero_guia}`}
                                   <em className="aq-det-chofer">
                                     Generada {d.fecha_deuda_txt} · {d.origenPago === "app"
                                       ? `Pagado por ${d.pagado_por || "—"}${d.fecha_pago ? " · " + new Date(d.fecha_pago).toLocaleDateString("es-CL") : ""}`
@@ -7714,7 +7761,34 @@ export default function App() {
                         )}
                       </div>
                     );
-                  })}
+                  };
+                  return (
+                    <>
+                      {listaRec.map((g) => tarjetaProv(g, false))}
+                      {grupoOtros && (() => {
+                        const claveO = "prov-otros";
+                        const abiertoO = !!grupoAbierto[claveO];
+                        return (
+                          <div className="aq-prov-tarjeta" key="otros">
+                            <div className="aq-prov-tarjeta-head" onClick={() => setGrupoAbierto((prev) => ({ ...prev, [claveO]: !prev[claveO] }))}>
+                              <div className="aq-prov-dona"><span className="aq-prov-otros-ico">⋯</span></div>
+                              <div className="aq-prov-tarjeta-info">
+                                <strong>Otros proveedores</strong>
+                                <span className="aq-muted">{grupoOtros.subgrupos.map((x) => x.proveedor).join(" · ")} · {CLP(grupoOtros.gen)} generado</span>
+                              </div>
+                              <div className="aq-prov-tarjeta-nums">
+                                <span className="aq-prov-num pos">{CLP(grupoOtros.pag)}</span>
+                                <span className="aq-prov-num neg">{CLP(grupoOtros.pend)}</span>
+                                <span className="aq-muted" style={{ marginLeft: 4 }}>{abiertoO ? "▲" : "▼"}</span>
+                              </div>
+                            </div>
+                            {abiertoO && <div className="aq-prov-detalle aq-prov-sub">{grupoOtros.subgrupos.map((g) => tarjetaProv(g, true))}</div>}
+                          </div>
+                        );
+                      })()}
+                    </>
+                  );
+                  })()}
 
                   {rol === "admin" && (() => {
                     const hoyYMD = new Date().toLocaleDateString("en-CA", { timeZone: "America/Santiago" });
@@ -11143,6 +11217,9 @@ button.aq-efch-p { font:inherit; text-align:left; cursor:pointer; }
 .aq-efch-p.sel { background:#185FA5; border-color:#185FA5; color:#fff; }
 .aq-efch-p.sel strong, .aq-efch-p.sel span { color:#fff; }
 .aq-efch-p.sel em { color:#dbe9f8; }
+.aq-prov-otros-ico { display:flex; align-items:center; justify-content:center; width:52px; height:52px; border-radius:50%; background:#e8f1fb; color:#185FA5; font-size:26px; font-weight:900; }
+.aq-prov-sub { padding-top:6px; }
+.aq-prov-anidada { box-shadow:none; border:1px solid #dbe6f3; margin:8px 0; }
 .aq-efch-neg { display:block; margin-top:4px; padding:6px 8px; border-radius:8px; background:#fdecec; color:#b42318 !important; font-style:normal; font-size:12px; font-weight:600; }
 .aq-efch-mes-tit { margin:14px 0 4px; font-size:12px; font-weight:800; color:#1f2d6b; text-transform:uppercase; letter-spacing:.04em; }
 .aq-efch strong.neg { color:#d63b3a; }
