@@ -733,6 +733,17 @@ const CHOFER_OVERRIDE = { "AQ00043": "Felipe Hernandez" };
 // incluidos los saldos históricos de Felipe (se fue en junio), los movimientos sin chofer y los
 // de la ruta de César. En el detalle se conserva el chofer original de DispatchTrack.
 const RESPONSABLE_EFECTIVO = "Italo Loiza";
+// Desde el 14-dic-2026 (último ajuste de caja) el efectivo se lleva por persona: lo de la ruta
+// de César queda en su propia caja y todo lo demás sigue en la de Italo. Lo anterior a esa
+// fecha queda como estaba (cuadrado con lo que declararon Italo y Jorge).
+const CORTE_CAJA_POR_PERSONA = "2026-12-14";
+const CAJA_CESAR = "César Ortiz";
+const RESPONSABLES_CAJA = [RESPONSABLE_EFECTIVO, CAJA_CESAR];
+function responsableCaja(nombre, fecha) {
+  const n = String(nombre || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (fecha && fecha >= CORTE_CAJA_POR_PERSONA && /cesar/.test(n)) return CAJA_CESAR;
+  return RESPONSABLE_EFECTIVO;
+}
 // Compras Proveedor mal marcadas "Pagado" en DispatchTrack y que están PENDIENTES.
 const FORZAR_PENDIENTE = new Set(["AQ00013", "AQ00193", "AQ00249"]);
 
@@ -818,25 +829,25 @@ async function descargarResumenEjecutivo(ger) {
       ["A Rendir", c.aRendir],
       ["", ""],
     ];
-    const recCh = (ef.recaudaciones || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
+    const recCh = (ef.recaudaciones || []).filter((x) => (x.resp || RESPONSABLE_EFECTIVO) === c.chofer);
     if (recCh.length) {
       filas.push(["Detalle recaudación", ""], ["Guía", "Monto"]);
       recCh.forEach((x) => filas.push([x.guide || "", x.monto]));
       filas.push(["", ""]);
     }
-    const comprasCh = (ef.compras || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
+    const comprasCh = (ef.compras || []).filter((x) => (x.resp || RESPONSABLE_EFECTIVO) === c.chofer);
     if (comprasCh.length) {
       filas.push(["Detalle compras (≠ rendición)", "", ""], ["Tipo", "Guía", "Monto"]);
       comprasCh.forEach((x) => filas.push([x.tipo, x.guide || "", x.monto]));
       filas.push(["", "", ""]);
     }
-    const provCh = (ef.compraProvPagadoDet || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
+    const provCh = (ef.compraProvPagadoDet || []).filter((x) => (x.resp || RESPONSABLE_EFECTIVO) === c.chofer);
     if (provCh.length) {
       filas.push(["Detalle compra proveedor pagada", "", ""], ["Proveedor", "Guía", "Monto"]);
       provCh.forEach((x) => filas.push([x.proveedor, x.guide || "", x.monto]));
       filas.push(["", "", ""]);
     }
-    const rendCh = (ef.rendiciones || []).filter((x) => c.chofer === RESPONSABLE_EFECTIVO || x.chofer === c.chofer);
+    const rendCh = (ef.rendiciones || []).filter((x) => (x.resp || RESPONSABLE_EFECTIVO) === c.chofer);
     if (rendCh.length) {
       filas.push(["Detalle rendiciones de efectivo", ""], ["Guía", "Monto"]);
       rendCh.forEach((x) => filas.push([x.guide || "", x.monto]));
@@ -955,36 +966,44 @@ async function calcularCajaMes(mesKey) {
     let generadoProv = 0, pagadoProvTotal = 0;
     const diasCosto = {};
     const chofMap = {};
-    const slotChofer = (nombreDT, mes) => {
-      const nombre = RESPONSABLE_EFECTIVO;
+    const slotChofer = (nombreDT, mes, fecha) => {
+      const nombre = responsableCaja(nombreDT, fecha);
       if (!chofMap[nombre]) chofMap[nombre] = { chofer: nombre, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0, aRendir: 0 };
       // Movimientos por mes (el saldo se arrastra al mes siguiente en la vista mensual).
       const m = mes || "sin-fecha";
-      if (!porMes[m]) porMes[m] = { mes: m, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 };
-      const cm = chofMap[nombre], pm = porMes[m];
-      // Devuelve un "slot" que suma a la vez al responsable y al mes.
-      return new Proxy(cm, { get: (t, k) => t[k], set: (t, k, v) => { const d = v - t[k]; t[k] = v; if (k in pm) pm[k] += d; return true; } });
+      const nuevoMes = () => ({ mes: m, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 });
+      if (!porMes[m]) porMes[m] = nuevoMes();
+      if (!porMesPersona[nombre]) porMesPersona[nombre] = {};
+      if (!porMesPersona[nombre][m]) porMesPersona[nombre][m] = nuevoMes();
+      const cm = chofMap[nombre], pm = porMes[m], pp = porMesPersona[nombre][m];
+      // Devuelve un "slot" que suma a la vez al responsable, al mes y al mes del responsable.
+      const slot = new Proxy(cm, { get: (t, k) => t[k], set: (t, k, v) => { const d = v - t[k]; t[k] = v; if (k in pm) { pm[k] += d; pp[k] += d; } return true; } });
+      return { sc: slot, resp: nombre, mes: m };
     };
     const porMes = {};
+    const porMesPersona = {};
     Object.values(porGuia).forEach((e) => {
       const gN = normGuia(e.guide);
       if (EXCLUIR_GUIAS.has(gN)) return;
       const chofer = CHOFER_OVERRIDE[gN] || (e.chofer || "").trim() || "Sin chofer";
-      const sc = slotChofer(chofer, mesDeGuia[e.guide]);
+      // Mes y fecha reales del movimiento (cuando se cerró en DispatchTrack); si falta, el del pedido.
+      const fechaMov = String(e.gestionado_en || "").slice(0, 10);
+      const { sc, resp, mes } = slotChofer(chofer, fechaMov.slice(0, 7) || mesDeGuia[e.guide], fechaMov);
+      const mv = { chofer, resp, mes, fecha: fechaMov };
       if (esEfectivoRecaudado(e)) {
         const m = montoEfectivoRecaudado(e);
         efectivo.recaudacion += m; sc.recaudacion += m;
-        efectivo.recaudaciones.push({ guide: e.guide, monto: m, chofer });
+        efectivo.recaudaciones.push({ guide: e.guide, monto: m, ...mv });
       }
       if (esCompraNoRendicion(e)) {
         const m = montoCompra(e);
         efectivo.comprasNoRend += m; sc.comprasNoRend += m;
-        efectivo.compras.push({ guide: e.guide, monto: m, tipo: tipoCompra(e) || "Compra", chofer });
+        efectivo.compras.push({ guide: e.guide, monto: m, tipo: tipoCompra(e) || "Compra", ...mv });
       }
       if (esRendicionEfectivo(e)) {
         const m = montoRendicion(e);
         efectivo.rendicion += m; sc.rendicion += m;
-        efectivo.rendiciones.push({ guide: e.guide, monto: m, chofer });
+        efectivo.rendiciones.push({ guide: e.guide, monto: m, ...mv });
       }
       const esProv = esCompraProveedor(e);
       if (esProv) {
@@ -1013,7 +1032,7 @@ async function calcularCajaMes(mesKey) {
         else pagadoProvTotal += abonado; // abono parcial también cuenta como "pagado/abonado" acumulado
         if (pagadoDT) {
           efectivo.compraProvPagado += m; sc.compraProvPagado += m;
-          efectivo.compraProvPagadoDet.push({ guide: e.guide, monto: m, proveedor: nombreProveedor(e), chofer });
+          efectivo.compraProvPagadoDet.push({ guide: e.guide, monto: m, proveedor: nombreProveedor(e), ...mv });
         }
         if (!pagada && saldo > 0) {
           provPendiente.total += saldo;
@@ -1046,13 +1065,15 @@ async function calcularCajaMes(mesKey) {
       generadoProv += m;
       if (pagada) pagadoProvTotal += m; else pagadoProvTotal += abonado;
       if (c.estado_pago === "pagado" && c.medio_pago === "efectivo_ruta") {
-        const sc = slotChofer(chofer, String(c.fecha || "").slice(0, 7));
+        const fechaMov = String(c.fecha || "").slice(0, 10);
+        const { sc, resp, mes } = slotChofer(chofer, fechaMov.slice(0, 7), fechaMov);
+        const mv = { chofer, resp, mes, fecha: fechaMov };
         if (c.clasificacion === "general") {
           efectivo.comprasNoRend += m; sc.comprasNoRend += m;
-          efectivo.compras.push({ guide: c.numero, monto: m, tipo: "Compra general · " + c.proveedor_nombre, chofer });
+          efectivo.compras.push({ guide: c.numero, monto: m, tipo: "Compra general · " + c.proveedor_nombre, ...mv });
         } else {
           efectivo.compraProvPagado += m; sc.compraProvPagado += m;
-          efectivo.compraProvPagadoDet.push({ guide: c.numero, monto: m, proveedor: c.proveedor_nombre, chofer });
+          efectivo.compraProvPagadoDet.push({ guide: c.numero, monto: m, proveedor: c.proveedor_nombre, ...mv });
         }
       }
       const saldo = Math.max(0, m - abonado);
@@ -1087,10 +1108,24 @@ async function calcularCajaMes(mesKey) {
     });
 
     efectivo.aRendir = efectivo.recaudacion - efectivo.comprasNoRend - efectivo.compraProvPagado - efectivo.rendicion;
+    // Siempre aparecen Italo y César, aunque uno no tenga movimientos.
+    RESPONSABLES_CAJA.forEach((n) => { if (!chofMap[n]) chofMap[n] = { chofer: n, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0, aRendir: 0 }; });
+    efectivo.mesKey = mesKey;
     efectivo.choferes = Object.values(chofMap).map((c) => ({
       ...c, aRendir: c.recaudacion - c.comprasNoRend - c.compraProvPagado - c.rendicion,
     })).sort((a, b) => b.aRendir - a.aRendir);
     // Caja mensual con saldo arrastrado: saldo inicial (del mes anterior) + recaudado − gastos − rendido.
+    const arrastrar = (mapa) => {
+      let saldo = 0;
+      return Object.values(mapa || {}).filter((m) => m.mes !== "sin-fecha").sort((a, b) => a.mes.localeCompare(b.mes)).map((m) => {
+        const inicial = saldo;
+        const neto = m.recaudacion - m.comprasNoRend - m.compraProvPagado - m.rendicion;
+        saldo = inicial + neto;
+        return { ...m, inicial, neto, final: saldo };
+      });
+    };
+    efectivo.porMesPersona = {};
+    RESPONSABLES_CAJA.forEach((n) => { efectivo.porMesPersona[n] = arrastrar(porMesPersona[n]); });
     {
       let saldo = 0;
       efectivo.porMes = Object.values(porMes).filter((m) => m.mes !== "sin-fecha").sort((a, b) => a.mes.localeCompare(b.mes)).map((m) => {
@@ -7155,7 +7190,7 @@ export default function App() {
                       <div className="aq-modal-head">
                         <div>
                           <strong>Efectivo libre / a Rendir</strong>
-                          <span className="aq-muted">Saldo acumulado a la fecha · incluye meses anteriores no resueltos</span>
+                          <span className="aq-muted">Movimientos del mes en curso por persona · parte del saldo que viene del mes anterior</span>
                         </div>
                         <button className="aq-link" onClick={() => setPopEfectivo(false)}>Cerrar ✕</button>
                       </div>
@@ -7169,91 +7204,7 @@ export default function App() {
                         </button>
                       </div>
 
-                      <div className="aq-desglose">
-                        <div className="aq-desglose-row">
-                          <span>Recaudación de efectivo</span>
-                          <strong className="pos">{CLP(cajaView.efectivo.recaudacion)}</strong>
-                        </div>
-                        <div className="aq-desglose-row">
-                          <span>(−) Compras (Tipo ≠ Rendición Efectivo)</span>
-                          <strong className="neg">−{CLP(cajaView.efectivo.comprasNoRend)}</strong>
-                        </div>
-                        <div className="aq-desglose-row">
-                          <span>(−) Compra Proveedor pagada</span>
-                          <strong className="neg">−{CLP(cajaView.efectivo.compraProvPagado)}</strong>
-                        </div>
-                        <div className="aq-desglose-row">
-                          <span>(−) Rendición de efectivo entregada</span>
-                          <strong className="neg">−{CLP(cajaView.efectivo.rendicion)}</strong>
-                        </div>
-                        <div className="aq-desglose-row total">
-                          <span>= Efectivo a Rendir</span>
-                          <strong>{CLP(cajaView.efectivo.aRendir)}</strong>
-                        </div>
-                      </div>
-
-                      {cajaView.efectivo.choferes && cajaView.efectivo.choferes.length > 0 && (
-                        <div className="aq-modal-edit">
-                          <strong>A rendir por chofer</strong>
-                          {cajaView.efectivo.choferes.map((c, i) => (
-                            <div className="aq-chofer-box" key={"ch" + i}>
-                              <div className="aq-det-line aq-chofer-cab">
-                                <span>👤 {c.chofer}</span>
-                                <span className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</span>
-                              </div>
-                              <div className="aq-chofer-detalle">
-                                Recaudado {CLP(c.recaudacion)} − compras {CLP(c.comprasNoRend)} − prov. pagado {CLP(c.compraProvPagado)} − rendición {CLP(c.rendicion)}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {cajaView.efectivo.recaudaciones && cajaView.efectivo.recaudaciones.length > 0 && (
-                        <div className="aq-modal-edit">
-                          <strong>Recaudación de efectivo</strong>
-                          {cajaView.efectivo.recaudaciones.map((c, i) => (
-                            <div className="aq-det-line" key={"rec" + i}>
-                              <span>{c.guide ? "Guía " + c.guide : "Recaudación"}<em className="aq-det-chofer">{c.chofer}</em></span>
-                              <span>{CLP(c.monto)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {cajaView.efectivo.compras.length > 0 && (
-                        <div className="aq-modal-edit">
-                          <strong>Compras (≠ Rendición Efectivo)</strong>
-                          {cajaView.efectivo.compras.map((c, i) => (
-                            <div className="aq-det-line" key={"c" + i}>
-                              <span>{c.tipo}{c.guide ? " · guía " + c.guide : ""}<em className="aq-det-chofer">{c.chofer}</em></span>
-                              <span>{CLP(c.monto)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {cajaView.efectivo.compraProvPagadoDet.length > 0 && (
-                        <div className="aq-modal-edit">
-                          <strong>Compra Proveedor pagada</strong>
-                          {cajaView.efectivo.compraProvPagadoDet.map((c, i) => (
-                            <div className="aq-det-line" key={"p" + i}>
-                              <span>{c.proveedor}{c.guide ? " · guía " + c.guide : ""}<em className="aq-det-chofer">{c.chofer}</em></span>
-                              <span>{CLP(c.monto)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {cajaView.efectivo.rendiciones.length > 0 && (
-                        <div className="aq-modal-edit">
-                          <strong>Rendiciones de efectivo</strong>
-                          {cajaView.efectivo.rendiciones.map((c, i) => (
-                            <div className="aq-det-line" key={"r" + i}>
-                              <span>{c.guide ? "Guía " + c.guide : "Rendición"}<em className="aq-det-chofer">{c.chofer}</em></span>
-                              <span>{CLP(c.monto)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <DesgloseEfectivoMes ef={cajaView.efectivo} CLP={CLP} />
                     </div>
                   </div>
                 )}
@@ -11167,6 +11118,11 @@ code { background:#eef1f7; padding:1px 5px; border-radius:5px; font-size:13px; }
 .aq-efch-p strong { font-size:20px; font-weight:900; color:#185FA5; }
 .aq-efch-p em { font-style:normal; font-size:11px; color:#6b7a90; }
 .aq-efch-p.vacio { justify-content:center; font-size:13px; color:#6b7a90; }
+button.aq-efch-p { font:inherit; text-align:left; cursor:pointer; }
+.aq-efch-p.sel { background:#185FA5; border-color:#185FA5; color:#fff; }
+.aq-efch-p.sel strong, .aq-efch-p.sel span { color:#fff; }
+.aq-efch-p.sel em { color:#dbe9f8; }
+.aq-efch-mes-tit { margin:14px 0 4px; font-size:12px; font-weight:800; color:#1f2d6b; text-transform:uppercase; letter-spacing:.04em; }
 .aq-efch strong.neg { color:#d63b3a; }
 .aq-efch-mes { margin-top:12px; overflow-x:auto; }
 .aq-efch-mes table { width:100%; border-collapse:collapse; font-size:12.5px; }
@@ -11657,19 +11613,75 @@ html, body { overflow-x:hidden; }
 }
 `;
 
+/* Desglose del efectivo: sólo los movimientos del mes consultado (por defecto el mes en curso),
+   por persona, partiendo del saldo que se arrastra del mes anterior. */
+function DesgloseEfectivoMes({ ef, CLP }) {
+  const mes = ef.mesKey || new Date().toISOString().slice(0, 7);
+  const delMes = (lista, n) => (lista || []).filter((x) => x.mes === mes && (x.resp || RESPONSABLE_EFECTIVO) === n)
+    .sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")));
+  const fechaCorta = (f) => (f ? f.slice(8, 10) + "-" + f.slice(5, 7) : "");
+  const Lista = ({ titulo, items, texto }) => items.length === 0 ? null : (
+    <div className="aq-modal-edit">
+      <strong>{titulo}</strong>
+      {items.map((x, i) => (
+        <div className="aq-det-line" key={titulo + i}>
+          <span>{fechaCorta(x.fecha)} · {texto(x)}{x.chofer && x.chofer !== x.resp ? <em className="aq-det-chofer">{x.chofer}</em> : null}</span>
+          <span>{CLP(x.monto)}</span>
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <>
+      {RESPONSABLES_CAJA.map((n) => {
+        const fila = (ef.porMesPersona?.[n] || []).find((m) => m.mes === mes);
+        const previas = (ef.porMesPersona?.[n] || []).filter((m) => m.mes < mes);
+        const inicial = fila ? fila.inicial : (previas.length ? previas[previas.length - 1].final : 0);
+        const r = fila || { recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0 };
+        const final = inicial + r.recaudacion - r.comprasNoRend - r.compraProvPagado - r.rendicion;
+        const rec = delMes(ef.recaudaciones, n), com = delMes(ef.compras, n);
+        const prov = delMes(ef.compraProvPagadoDet, n), ren = delMes(ef.rendiciones, n);
+        return (
+          <div className="aq-chofer-box" key={n} style={{ marginBottom: 14 }}>
+            <div className="aq-det-line aq-chofer-cab">
+              <span>👤 {n} · {etiquetaMes(mes)}</span>
+              <span className={final < 0 ? "neg" : ""}>{CLP(final)}</span>
+            </div>
+            <div className="aq-desglose">
+              <div className="aq-desglose-row"><span>Saldo que viene del mes anterior</span><strong>{CLP(inicial)}</strong></div>
+              <div className="aq-desglose-row"><span>(+) Recaudado en efectivo</span><strong className="pos">+{CLP(r.recaudacion)}</strong></div>
+              <div className="aq-desglose-row"><span>(−) Compras pagadas en ruta</span><strong className="neg">−{CLP(r.comprasNoRend)}</strong></div>
+              <div className="aq-desglose-row"><span>(−) Compra proveedor pagada</span><strong className="neg">−{CLP(r.compraProvPagado)}</strong></div>
+              <div className="aq-desglose-row"><span>(−) Rendición entregada</span><strong className="neg">−{CLP(r.rendicion)}</strong></div>
+              <div className="aq-desglose-row total"><span>= Efectivo en poder</span><strong>{CLP(final)}</strong></div>
+            </div>
+            {rec.length + com.length + prov.length + ren.length === 0 && <p className="aq-muted" style={{ margin: "6px 0 0" }}>Sin movimientos en efectivo este mes.</p>}
+            <Lista titulo="Recaudación de efectivo" items={rec} texto={(x) => "Guía " + x.guide} />
+            <Lista titulo="Compras pagadas en ruta" items={com} texto={(x) => x.tipo + (x.guide ? " · " + x.guide : "")} />
+            <Lista titulo="Compra proveedor pagada" items={prov} texto={(x) => x.proveedor + (x.guide ? " · " + x.guide : "")} />
+            <Lista titulo="Rendiciones de efectivo" items={ren} texto={(x) => "Guía " + x.guide} />
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 /* Efectivo en poder de los choferes (saldo a la fecha): recaudado en efectivo − compras
-   pagadas en ruta − compras a proveedor pagadas − rendiciones entregadas. Mismo cálculo
-   que "Efectivo libre / a Rendir" del Panel, mostrado por persona. */
+   pagadas en ruta − compras a proveedor pagadas − rendiciones entregadas. Se muestra por
+   persona (Italo y César, por separado desde el 14-dic-2026), sin total combinado. */
 function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
   const ef = caja?.efectivo;
-  const personas = (ef?.choferes || []).filter((c) => Math.round(c.aRendir) !== 0);
-  const meses = [...(ef?.porMes || [])].reverse().slice(0, 6);
+  const personas = RESPONSABLES_CAJA.map((n) => (ef?.choferes || []).find((c) => c.chofer === n) || { chofer: n, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0, aRendir: 0 });
+  const [sel, setSel] = useState(RESPONSABLE_EFECTIVO);
+  const meses = [...(ef?.porMesPersona?.[sel] || [])].reverse().slice(0, 6);
+  const nombreCorto = (n) => n.split(" ")[0];
   return (
     <div className="aq-efch">
       <div className="aq-efch-cab">
         <div>
           <span className="aq-efch-tit">💵 Efectivo en poder de los choferes</span>
-          <span className="aq-efch-sub">Saldo a la fecha · recaudado en efectivo − compras pagadas en ruta − rendiciones · el saldo de cada mes pasa al siguiente</span>
+          <span className="aq-efch-sub">Saldo a la fecha por persona · recaudado en efectivo − compras pagadas en ruta − rendiciones · el saldo de cada mes pasa al siguiente</span>
         </div>
         <div className="aq-efch-btns">
           <button className="aq-btn-sec" onClick={onActualizar} disabled={cargando}>{cargando ? "Calculando…" : "↻ Actualizar"}</button>
@@ -11679,22 +11691,19 @@ function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
       {!ef && <p className="aq-muted" style={{ margin: "8px 0 0" }}>{cargando ? "Calculando efectivo…" : "Sin datos de caja."}</p>}
       {ef && (
         <div className="aq-efch-grid">
-          <div className="aq-efch-total">
-            <span>Total en poder</span>
-            <strong className={ef.aRendir < 0 ? "neg" : ""}>{CLP(ef.aRendir)}</strong>
-          </div>
-          {personas.length === 0 && <div className="aq-efch-p vacio">Nadie tiene efectivo pendiente de rendir.</div>}
           {personas.map((c) => (
-            <div className="aq-efch-p" key={c.chofer}>
+            <button type="button" className={"aq-efch-p" + (sel === c.chofer ? " sel" : "")} key={c.chofer} onClick={() => setSel(c.chofer)}>
               <span>👤 {c.chofer}</span>
               <strong className={c.aRendir < 0 ? "neg" : ""}>{CLP(c.aRendir)}</strong>
               <em>Recaudó {CLP(c.recaudacion)} · gastó {CLP(c.comprasNoRend + c.compraProvPagado)} · rindió {CLP(c.rendicion)}</em>
-            </div>
+            </button>
           ))}
         </div>
       )}
-      {meses.length > 0 && (
+      {ef && (
         <div className="aq-efch-mes">
+          <p className="aq-efch-mes-tit">Caja mensual de {nombreCorto(sel)}</p>
+          {meses.length === 0 ? <p className="aq-muted" style={{ margin: "4px 0 0" }}>Sin movimientos en efectivo.</p> : (
           <table>
             <thead>
               <tr><th>Mes</th><th>Saldo inicial</th><th>Recaudado</th><th>Compras</th><th>Prov. pagado</th><th>Rendido</th><th>Saldo final</th></tr>
@@ -11713,6 +11722,7 @@ function EfectivoChoferes({ caja, cargando, onActualizar, onDetalle, CLP }) {
               ))}
             </tbody>
           </table>
+          )}
         </div>
       )}
     </div>
