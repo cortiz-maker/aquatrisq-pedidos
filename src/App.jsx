@@ -769,6 +769,11 @@ const EFECTIVO_MANUAL = {
   // Cecilia Gómez (Estación Central): el marido le pagó $5.000 en efectivo a César; en DT quedó
   // como transferencia. El excedente quedó como abono a favor de la clienta.
   "AQ01707": { monto: 5000, resp: CAJA_CESAR, fecha: "2026-12-15", chofer: "César Ortiz" },
+  // Isabel: pagado completo con $2.500 en efectivo a César (en DT quedó como transferencia $2.500).
+  "AQ01633": { monto: 2500, resp: CAJA_CESAR, fecha: "2026-12-07", chofer: "César Ortiz" },
+  // Paola Silva Rivas: César recibió $7.500 en efectivo; DT dice efectivo $10.000 a Italo.
+  // resto: true → la diferencia ($2.500) sigue en la caja de quien cerró en DT.
+  "AQ01739": { monto: 7500, resp: CAJA_CESAR, fecha: "2026-12-17", chofer: "César Ortiz", resto: true },
 };
 const RESPONSABLES_CAJA = [RESPONSABLE_EFECTIVO, CAJA_CESAR];
 function responsableCaja(nombre, fecha) {
@@ -1028,6 +1033,11 @@ async function calcularCajaMes(mesKey) {
         r.sc.recaudacion += man.monto;
         efectivo.recaudacion += man.monto;
         efectivo.recaudaciones.push({ guide: e.guide, monto: man.monto, chofer: man.chofer, resp: r.resp, mes: r.mes, fecha: man.fecha });
+        const dif = man.resto && esEfectivoRecaudado(e) ? montoEfectivoRecaudado(e) - man.monto : 0;
+        if (dif > 0) {
+          sc.recaudacion += dif; efectivo.recaudacion += dif;
+          efectivo.recaudaciones.push({ guide: e.guide, monto: dif, ...mv });
+        }
       } else if (esEfectivoRecaudado(e)) {
         const m = montoEfectivoRecaudado(e);
         efectivo.recaudacion += m; sc.recaudacion += m;
