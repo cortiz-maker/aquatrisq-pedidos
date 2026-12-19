@@ -1003,8 +1003,9 @@ async function calcularCajaMes(mesKey) {
     let generadoProv = 0, pagadoProvTotal = 0;
     const diasCosto = {};
     const chofMap = {};
-    const slotChofer = (nombreDT, mes, fecha) => {
-      const nombre = responsableCaja(nombreDT, fecha);
+    const slotChofer = (nombreDT, mes, fecha, forzar) => {
+      // forzar: ajustes manuales (EFECTIVO_MANUAL) van a la persona indicada aunque sean anteriores al corte.
+      const nombre = forzar ? nombreDT : responsableCaja(nombreDT, fecha);
       if (!chofMap[nombre]) chofMap[nombre] = { chofer: nombre, recaudacion: 0, comprasNoRend: 0, compraProvPagado: 0, rendicion: 0, aRendir: 0 };
       // Movimientos por mes (el saldo se arrastra al mes siguiente en la vista mensual).
       const m = mes || "sin-fecha";
@@ -1029,7 +1030,7 @@ async function calcularCajaMes(mesKey) {
       const mv = { chofer, resp, mes, fecha: fechaMov };
       const man = EFECTIVO_MANUAL[gN];
       if (man) {
-        const r = slotChofer(man.resp, man.fecha.slice(0, 7), man.fecha);
+        const r = slotChofer(man.resp, man.fecha.slice(0, 7), man.fecha, true);
         r.sc.recaudacion += man.monto;
         efectivo.recaudacion += man.monto;
         efectivo.recaudaciones.push({ guide: e.guide, monto: man.monto, chofer: man.chofer, resp: r.resp, mes: r.mes, fecha: man.fecha });
