@@ -771,9 +771,9 @@ const EFECTIVO_MANUAL = {
   "AQ01707": { monto: 5000, resp: CAJA_CESAR, fecha: "2026-12-15", chofer: "César Ortiz" },
   // Isabel: pagado completo con $2.500 en efectivo a César (en DT quedó como transferencia $2.500).
   "AQ01633": { monto: 2500, resp: CAJA_CESAR, fecha: "2026-12-07", chofer: "César Ortiz" },
-  // Paola Silva Rivas: César recibió $7.500 en efectivo; DT dice efectivo $10.000 a Italo.
-  // resto: true → la diferencia ($2.500) sigue en la caja de quien cerró en DT.
-  "AQ01739": { monto: 7500, resp: CAJA_CESAR, fecha: "2026-12-17", chofer: "César Ortiz", resto: true },
+  // Paola Silva Rivas: la entregó César, pero quedó en la ruta HWDC28 de Italo (cambio logístico del día).
+  // César recibió $7.500 en efectivo; Italo no recaudó nada de este pedido.
+  "AQ01739": { monto: 7500, resp: CAJA_CESAR, fecha: "2026-12-17", chofer: "César Ortiz" },
 };
 const RESPONSABLES_CAJA = [RESPONSABLE_EFECTIVO, CAJA_CESAR];
 function responsableCaja(nombre, fecha) {
