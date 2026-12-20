@@ -4355,16 +4355,21 @@ export default function App() {
       if (!conNoPago.length) return; // nunca entró en no-pago → sin semáforo
       // Días que tardó/lleva en pagar: si está cobrado, entrega→fecha REAL de pago
       // (si pagó antes de la entrega cuenta 0); si no, entrega→hoy.
-      let diasMax = 0, diasDeuda = 0, diasHist = 0, hayDeuda = false;
+      let diasMax = 0, diasDeuda = 0, diasHist = 0, hayDeuda = false, contados = 0;
       conNoPago.forEach((x) => {
         const e = pagoNoMap[x.numero_guia];
         const g = e?.gestionado_en ? new Date(e.gestionado_en).getTime() : null;
         if (!g) return;
         let d;
         if (x.cobro_cobrado) {
-          const fin = fechaPagoRealMs(x) ?? g;
+          // Regla (20-dic-2026): solo cuentan los pagos con FECHA REAL de pago. Antes se anotaba
+          // la fecha en que se registraba el cobro (a veces una semana después del pago real),
+          // y eso marcaba como lento o moroso a clientes que pagan al día.
+          if (!x.cobro_fecha_pago) return;
+          const fin = fechaCLaMs(x.cobro_fecha_pago) ?? g;
           d = Math.max(0, Math.floor((fin - g) / 86400000));
           if (d > diasHist) diasHist = d;
+          contados++;
         } else if (!x.cobro_incobrable) {
           hayDeuda = true;
           d = Math.floor((Date.now() - g) / 86400000);
@@ -4372,6 +4377,7 @@ export default function App() {
         } else return;
         if (d > diasMax) diasMax = d;
       });
+      if (!hayDeuda && !contados) return; // solo pagos sin fecha real → sin semáforo
       let cls;
       if (diasMax >= 16) cls = "rojo"; else if (diasMax >= 6) cls = "amarillo"; else cls = "verde";
       let label;
