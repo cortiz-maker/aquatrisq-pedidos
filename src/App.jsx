@@ -5927,6 +5927,8 @@ export default function App() {
       return "Cliente en lista negra (deuda declarada incobrable). No se atiende.";
     if (cliente.bloqueado)
       return "Cliente bloqueado" + (cliente.motivo_bloqueo ? ": " + cliente.motivo_bloqueo : "") + ". No se puede generar el pedido.";
+    if (cliente.pago_anticipado && avisoDeuda && avisoDeuda.monto > 0 && !esPedidoRetiro)
+      return "Cliente con pago anticipado y deuda pendiente: no se puede tomar el pedido hasta que pague. Copia el mensaje de WhatsApp del resumen y envíaselo.";
     if (!domicilioId) return "Elige un domicilio de entrega.";
     if (items.length === 0) return "Agrega al menos un producto.";
     if (items.some((it) => !it.producto_id || Number(it.cantidad) <= 0)) return "Revisa cantidades y productos de las líneas.";
@@ -10500,11 +10502,20 @@ export default function App() {
                   <p className="aq-resumen-nota">Piloto: no hay ruta de su comuna ni vecina dentro de 2 días hábiles. Se propone el primer día hábil y quedará registrado como excepción.</p>
                 )}
 
-                {cliente.pago_anticipado && (
-                  <p className="aq-resumen-nota bad">
-                    <strong>Solo con pago anticipado.</strong> {cliente.pago_anticipado_motivo || "No se aceptan pagos posteriores."} El pedido se despacha cuando el pago esté recibido.
-                  </p>
-                )}
+                {cliente.pago_anticipado && (() => {
+                  const nombre = String(cliente.nombre || "").split("/")[0].trim().split(" ")[0] || "";
+                  const conDeuda = avisoDeuda && avisoDeuda.monto > 0;
+                  const msg = conDeuda
+                    ? `Hola ${nombre}, ¿cómo estás? Por un cambio en las políticas internas de Aquatrisq, ya no podemos dejar pedidos pendientes de pago. Para tomar tu nuevo pedido necesitamos primero el pago de lo pendiente (${CLP(avisoDeuda.monto)}) junto con el del pedido. Apenas lo recibamos, lo agendamos. ¡Gracias por tu comprensión!`
+                    : `Hola ${nombre}, ¿cómo estás? Por un cambio en las políticas internas de Aquatrisq, los pedidos se despachan una vez recibido el pago. Te enviamos el monto para que transfieras y apenas lo recibamos lo agendamos. ¡Gracias!`;
+                  return (
+                    <div className="aq-resumen-nota bad">
+                      <p><strong>Solo con pago anticipado.</strong> {cliente.pago_anticipado_motivo || "No se aceptan pagos posteriores."} {conDeuda ? "Tiene deuda pendiente: no se puede guardar el pedido hasta que pague." : "El pedido se despacha cuando el pago esté recibido."}</p>
+                      <p style={{ whiteSpace: "pre-wrap", background: "rgba(255,255,255,.6)", borderRadius: 8, padding: "8px 10px", margin: "6px 0" }}>{msg}</p>
+                      <button type="button" className="aq-btn-sec" onClick={async () => { try { await navigator.clipboard.writeText(msg); setResultado({ ok: true, msg: "Mensaje copiado: pégalo en WhatsApp." }); } catch { setResultado({ ok: false, msg: "No se pudo copiar; selecciona el texto y cópialo a mano." }); } }}>📋 Copiar mensaje para WhatsApp</button>
+                    </div>
+                  );
+                })()}
                 {semaforoCli?.moroso && !cliente.pago_anticipado && (
                   <p className="aq-resumen-nota bad">
                     Tiene historial de mora (más de 15 días en pagar, contados desde la entrega hasta la fecha real del pago). Se recomienda cobrar por adelantado antes de despachar.
