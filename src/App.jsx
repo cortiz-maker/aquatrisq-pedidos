@@ -5308,6 +5308,8 @@ export default function App() {
         giro: cliEdit.es_empresa ? ((cliEdit.giro || "").trim() || null) : null,
         marca: (cliEdit.marca || "").trim() || null,
         notas: (cliEdit.notas || "").trim() || null,
+        pago_anticipado: !!cliEdit.pago_anticipado,
+        pago_anticipado_motivo: cliEdit.pago_anticipado ? ((cliEdit.pago_anticipado_motivo || "").trim() || "Solo con pago anticipado") : null,
         bloqueado: !!cliEdit.bloqueado,
         motivo_bloqueo: cliEdit.bloqueado ? ((cliEdit.motivo_bloqueo || "").trim() || "Bloqueado (sin motivo)") : null,
         bloqueado_por: cliEdit.bloqueado ? ((cliEdit.bloqueado_por || perfilNombre || "").trim() || null) : null,
@@ -9704,6 +9706,15 @@ export default function App() {
                     )}
                     <label className="aq-full">Notas<textarea rows="2" readOnly={rol !== "admin"} value={cliEdit.notas || ""} onChange={(e) => rol === "admin" && setCliEdit({ ...cliEdit, notas: e.target.value })} /></label>
                     <label className="aq-check" style={{ marginTop: 12 }}>
+                      <input type="checkbox" checked={!!cliEdit.pago_anticipado} disabled={rol !== "admin"} onChange={(e) => rol === "admin" && setCliEdit({ ...cliEdit, pago_anticipado: e.target.checked })} />
+                      Solo con pago anticipado (no se aceptan pagos posteriores)
+                    </label>
+                    {cliEdit.pago_anticipado && (
+                      <label className="aq-full">Motivo
+                        <textarea rows="2" value={cliEdit.pago_anticipado_motivo || ""} readOnly={rol !== "admin"} onChange={(e) => rol === "admin" && setCliEdit({ ...cliEdit, pago_anticipado_motivo: e.target.value })} placeholder="Ej: Cambio de política, pagaba con atraso" />
+                      </label>
+                    )}
+                    <label className="aq-check" style={{ marginTop: 12 }}>
                       <input type="checkbox" checked={!!cliEdit.bloqueado} onChange={(e) => setCliEdit({ ...cliEdit, bloqueado: e.target.checked })} />
                       Cliente bloqueado para comprar
                     </label>
@@ -10414,10 +10425,10 @@ export default function App() {
 
             {/* Resumen del cliente: deuda, comportamiento de pago y bidones en un solo vistazo */}
             {cliente && !cliente.lista_negra && rol !== "distribuidor" && (
-              <section className={"aq-card aq-resumen-cli" + (semaforoCli?.moroso ? " moroso" : "")}>
+              <section className={"aq-card aq-resumen-cli" + (semaforoCli?.moroso || cliente.pago_anticipado ? " moroso" : "")}>
                 <div className="aq-resumen-head">
                   <h2>Resumen del cliente</h2>
-                  {semaforoCli?.moroso && <span className="aq-resumen-tag">Exigir pago anticipado</span>}
+                  {(semaforoCli?.moroso || cliente.pago_anticipado) && <span className="aq-resumen-tag">{cliente.pago_anticipado ? "Solo pago anticipado" : "Exigir pago anticipado"}</span>}
                 </div>
                 <div className="aq-resumen-grid">
                   <div className={"aq-resumen-tile " + (avisoDeuda ? "warn" : "ok")}>
@@ -10489,7 +10500,12 @@ export default function App() {
                   <p className="aq-resumen-nota">Piloto: no hay ruta de su comuna ni vecina dentro de 2 días hábiles. Se propone el primer día hábil y quedará registrado como excepción.</p>
                 )}
 
-                {semaforoCli?.moroso && (
+                {cliente.pago_anticipado && (
+                  <p className="aq-resumen-nota bad">
+                    <strong>Solo con pago anticipado.</strong> {cliente.pago_anticipado_motivo || "No se aceptan pagos posteriores."} El pedido se despacha cuando el pago esté recibido.
+                  </p>
+                )}
+                {semaforoCli?.moroso && !cliente.pago_anticipado && (
                   <p className="aq-resumen-nota bad">
                     Tiene historial de mora (más de 15 días en pagar, contados desde la entrega hasta la fecha real del pago). Se recomienda cobrar por adelantado antes de despachar.
                   </p>
