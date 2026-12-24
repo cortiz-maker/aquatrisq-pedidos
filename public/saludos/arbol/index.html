@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Feliz Navidad · Aquatrisq</title><meta name="description" content="Arma tu árbol de Navidad gota a gota"><link rel="icon" href="logo.png">
+<style>
+@font-face{font-family:Pacifico;src:url(pacifico.woff2) format("woff2");font-display:block}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100dvh;background:#EAF7FF;color:#23406B;font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center}
+main{width:min(100vw,calc((100dvh - 150px)*.8333),560px);position:relative}canvas{width:100%;display:block;touch-action:manipulation;cursor:pointer}
+#b{border:0;border-radius:99px;background:#E11D48;color:#fff;font:700 18px/1 inherit;font-family:inherit;padding:16px 28px;min-height:52px;cursor:pointer;box-shadow:0 6px 16px #e11d4840}#b:active{transform:scale(.96)}#b:focus-visible{outline:3px solid #4472C4;outline-offset:3px}
+#z{height:150px;display:flex;flex-direction:column;align-items:center;gap:12px;padding:4px 20px 14px;text-align:center}#m{margin:0;font-size:17px;line-height:1.45;max-width:30em;min-height:50px}
+</style></head><body><main><canvas id="c" width="1200" height="1440" role="img" aria-label="Árbol de Navidad hecho de gotas de agua que salen de un bidón Aquatrisq"></canvas></main>
+<div id="z"><p id="m" aria-live="polite">Toca el bidón y arma tu árbol, gota a gota.</p><button id="b" type="button">💧 Soltar gotas</button></div>
+<script>
+const cv=document.getElementById('c'),x=cv.getContext('2d'),W=600,H=720,film=location.hash==='#film';
+const logo=new Image();logo.src='logo.png';
+const COL=['#22C55E','#0EA5E9','#16A34A','#38BDF8','#FBBF24','#22C55E','#E11D48','#4472C4'];
+const D=[];for(let r=0;r<6;r++)for(let i=0;i<=r;i++)D.push({x:300+(i-r/2)*50,y:252+r*46,r});
+const ord=[...D.keys()].sort((a,b)=>D[b].r-D[a].r||Math.abs(D[a].x-300)-Math.abs(D[b].x-300));
+const ci=D.map((d,i)=>(i*5+d.r*3)%8);
+const BUB=Array.from({length:22},(_,i)=>({x:(i*137.5)%600,y:(i*233)%720,r:3+(i*7)%8,v:1+(i%2)}));
+const ease=t=>{t=Math.max(0,Math.min(1,t));const c=1.5;return 1+(c+1)*Math.pow(t-1,3)+c*Math.pow(t-1,2)};
+function gota(px,py,r,col,g){x.save();x.translate(px,py);
+ if(g>0){x.globalAlpha=.28*g;x.fillStyle=col;x.beginPath();x.arc(0,r*.25,r*1.55,0,7);x.fill();x.globalAlpha=1}
+ x.fillStyle=col;x.beginPath();x.moveTo(0,-r*1.35);x.bezierCurveTo(r*.3,-r*.75,r,-r*.3,r,r*.3);x.arc(0,r*.3,r,0,Math.PI);x.bezierCurveTo(-r,-r*.3,-r*.3,-r*.75,0,-r*1.35);x.fill();
+ x.fillStyle='#ffffffcc';x.beginPath();x.ellipse(-r*.38,r*.05,r*.16,r*.36,.4,0,7);x.fill();
+ x.strokeStyle='#ffffff88';x.lineWidth=r*.13;x.lineCap='round';x.beginPath();x.arc(0,r*.3,r*.66,.4,1.4);x.stroke();x.restore()}
+function estrella(px,py,r,rot){x.save();x.translate(px,py);x.rotate(rot);x.beginPath();for(let i=0;i<10;i++){const q=i%2?r*.46:r,a=-Math.PI/2+i*Math.PI/5;x.lineTo(q*Math.cos(a),q*Math.sin(a))}x.closePath();x.lineJoin='round';x.lineWidth=r*.22;x.strokeStyle=x.fillStyle='#FBBF24';x.fill();x.stroke();x.fillStyle='#FDE68A';x.beginPath();x.arc(-r*.12,-r*.1,r*.26,0,7);x.fill();x.restore()}
+function bidon(t,sq){x.save();x.translate(300,706);x.scale(1+sq*.05,1-sq*.05);
+ x.fillStyle='#BFE0F5';x.beginPath();x.ellipse(0,-2,112,9,0,0,7);x.fill();
+ const f=()=>{x.beginPath();x.moveTo(-24,-172);x.lineTo(24,-172);x.bezierCurveTo(28,-150,82,-152,82,-122);x.lineTo(82,-20);x.quadraticCurveTo(82,-4,66,-4);x.lineTo(-66,-4);x.quadraticCurveTo(-82,-4,-82,-20);x.lineTo(-82,-122);x.bezierCurveTo(-82,-152,-28,-150,-24,-172);x.closePath()};
+ f();x.fillStyle='#BFE4FA';x.fill();x.save();f();x.clip();x.fillStyle='#5BB5EE';x.beginPath();x.moveTo(-90,0);for(let i=-90;i<=90;i+=6)x.lineTo(i,-128+3.5*Math.sin(i/22+t*6.283));x.lineTo(90,0);x.fill();
+ x.fillStyle='#3E9BDD';for(const y of[-116,-24])x.fillRect(-90,y,180,5);x.fillStyle='#ffffff77';x.beginPath();x.roundRect(-72,-136,11,118,6);x.fill();x.restore();
+ x.fillStyle='#fff';x.beginPath();x.roundRect(-46,-108,92,82,12);x.fill();if(logo.complete&&logo.naturalWidth)x.drawImage(logo,-31,-106,62,77);
+ x.fillStyle='#E11D48';x.beginPath();x.roundRect(-30,-180,60,13,6);x.fill();
+ for(const s of[-1,1]){x.beginPath();x.moveTo(0,-173);x.bezierCurveTo(s*14,-196,s*46,-194,s*42,-174);x.bezierCurveTo(s*40,-160,s*16,-162,0,-173);x.fill();x.beginPath();x.moveTo(0,-172);x.lineTo(s*30,-146);x.lineTo(s*16,-144);x.closePath();x.fill()}
+ x.fillStyle='#BE123C';x.beginPath();x.arc(0,-173,7,0,7);x.fill();x.restore()}
+// pos: progreso 0..1 de cada gota; est: 0..1 estrella; t: fase cíclica 0..1
+function dibujar(t,pos,est,sq,cols,expl){x.setTransform(2,0,0,2,0,0);x.fillStyle='#EAF7FF';x.fillRect(0,0,W,H);
+ for(const b of BUB){const y=((b.y-t*720*b.v)%720+720)%720;x.strokeStyle='#fff';x.lineWidth=2;x.fillStyle='#ffffff66';x.beginPath();x.arc(b.x+6*Math.sin(t*6.283+b.r),y,b.r,0,7);x.fill();x.stroke()}
+ x.textAlign='center';x.save();x.translate(300,112);x.rotate(.012*Math.sin(t*6.283));x.font='84px Pacifico';const a='Feliz ',b='Navidad',wa=x.measureText(a).width,wb=x.measureText(b).width;x.textAlign='left';x.fillStyle='#E11D48';x.fillText(a,-(wa+wb)/2,0);x.fillStyle='#16A34A';x.fillText(b,-(wa+wb)/2+wa,0);x.restore();
+ D.forEach((d,i)=>{const p=pos[i];if(p<=0)return;const e=ease(p),q=Math.min(1,p),px=300+(d.x-300)*e+(d.x<300?-1:1)*Math.sin(q*Math.PI)*24,py=530+(d.y-530)*e;
+  gota(px,py,19*Math.min(1,.45+p*.6),COL[cols[i]],p>=1?.5+.5*Math.sin(t*12.566+i*1.9):0)});
+ if(est>0){const e=ease(est);if(est<1){x.strokeStyle='#FBBF24';x.lineWidth=4;x.lineCap='round';for(let i=0;i<10;i++){const a=i*Math.PI/5;x.globalAlpha=1-est;x.beginPath();x.moveTo(300+Math.cos(a)*(26+30*est),194+Math.sin(a)*(26+30*est));x.lineTo(300+Math.cos(a)*(36+44*est),194+Math.sin(a)*(36+44*est));x.stroke()}x.globalAlpha=1}
+  x.globalAlpha=.22+.12*Math.sin(t*12.566);x.fillStyle='#FBBF24';x.beginPath();x.arc(300,194,38*e,0,7);x.fill();x.globalAlpha=1;estrella(300,194,23*e,.12*Math.sin(t*6.283))}
+ for(const k of expl||[])gota(k.x,k.y,k.r,k.c,0);bidon(t,sq)}
+window.filmar=s=>{ // s: 0..1 del ciclo; parte con el árbol completo
+ const T=s*6.4;let pos,est,sq=0;
+ if(T<1.6){pos=D.map(()=>1);est=1}else if(T<2.3){const u=(T-1.6)/.7;pos=D.map((d,i)=>Math.max(0,1-Math.max(0,u*1.5-(5-d.r)*.08)));est=Math.max(0,1-u*3)}
+ else{pos=D.map(()=>0);ord.forEach((i,k)=>{pos[i]=Math.max(0,Math.min(1,(T-2.4-k*.095)/.55))});est=Math.max(0,Math.min(1,(T-4.95)/.5));if(T>2.4&&T<4.4)sq=Math.sin((T-2.4)/.19*3.1416)}
+ dibujar(s,pos,est,sq,ci)};
+if(!film){const quieto=matchMedia('(prefers-reduced-motion: reduce)').matches,m=document.getElementById('m'),btn=document.getElementById('b');
+ let pos=D.map(()=>0),ini=D.map(()=>-1),n=0,est=0,ei=-1,sq=0,cols=[...ci],ex=[];
+ const soltar=()=>{const now=performance.now();if(n>=21){n=0;pos=pos.map(()=>0);ini=ini.map(()=>-1);est=0;ei=-1;cols=[...ci];btn.textContent='💧 Soltar gotas';m.textContent='Toca el bidón y arma tu árbol, gota a gota.';return}
+  sq=1;for(let k=0;k<3&&n<21;k++,n++)ini[ord[n]]=now+k*90;
+  if(n<21)m.textContent=n<12?'¡Va tomando forma! Sigue tocando.':'¡Ya casi! Faltan unas gotas.';
+  else{ei=now+800;setTimeout(()=>{if(n<21)return;m.textContent='¡Feliz Navidad! Gracias por ser parte de Aquatrisq. Ahora toca las gotas y cámbiales el color.';btn.textContent='🎄 Armar otro';for(let i=0;i<26;i++){const a=i/26*6.283;ex.push({x:300,y:194,vx:Math.cos(a)*(120+i%4*60),vy:Math.sin(a)*(120+i%3*70)-120,r:6+i%4*2,c:COL[i%8]})}},900)}};
+ btn.onclick=soltar;cv.onclick=e=>{const r=cv.getBoundingClientRect(),px=(e.clientX-r.left)*W/r.width,py=(e.clientY-r.top)*H/r.height;const i=D.findIndex((d,i)=>pos[i]>=1&&Math.hypot(d.x-px,d.y-py)<26);if(i>=0)cols[i]=(cols[i]+1)%8;else if(n<21&&py>500)soltar()};
+ let last=0;const paso=now=>{const dt=Math.min(.05,(now-last)/1000);last=now;sq*=.88;ini.forEach((s,i)=>{if(s>=0)pos[i]=quieto?1:Math.max(0,Math.min(1,(now-s)/550))});if(ei>0)est=Math.max(0,Math.min(1,(now-ei)/500));
+  ex.forEach(k=>{k.vy+=380*dt;k.x+=k.vx*dt;k.y+=k.vy*dt});ex=ex.filter(k=>k.y<760);if(quieto)ex=[];dibujar(quieto?0:(now/6400)%1,pos,est,sq,cols,ex);requestAnimationFrame(paso)};
+ document.fonts.load('84px Pacifico').finally(()=>requestAnimationFrame(paso))}
+</script></body></html>
